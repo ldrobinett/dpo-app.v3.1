@@ -6,6 +6,10 @@ from flask_login import login_required, current_user
 from extensions import db
 from models import RepairOrder, TeamMember, Team, WorkLog, ASM, ManagedStore
 from forms import RouteSheetForm, QuickLogForm
+from wtforms import HiddenField, IntegerField, DecimalField, DateField, DateTimeLocalField, SelectField, StringField
+from wtforms.validators import InputRequired, Length
+from services.throughput import STAGES, queue_review, saved_route_rows, compare_snapshots
+from services.throughput_daily import daily_records, latest_comparable, compare_daily, record_snapshot
 from datetime import date, datetime, timedelta
 from utils.permissions import require_capability
 import csv
@@ -17,8 +21,146 @@ from flask_wtf import FlaskForm
 from sqlalchemy.exc import SQLAlchemyError
 from services.route_download import read_download, preview_download, plan_fingerprint
 from pytz import timezone
+from pytz.exceptions import AmbiguousTimeError, NonExistentTimeError
 
 routesheet_bp = Blueprint("routesheet", __name__)
+
+
+class ThroughputFollowUpForm(FlaskForm):
+    ro_id = IntegerField(validators=[InputRequired()])
+    fingerprint = HiddenField(validators=[InputRequired()])
+
+
+class ThroughputDailyForm(FlaskForm):
+    business_date = DateField("Business date covered", validators=[InputRequired()])
+    as_of = DateTimeLocalField("Source cutoff (Pacific)", validators=[InputRequired()])
+    scope_key = StringField("Population / pay types", validators=[InputRequired(), Length(max=120)])
+    posted_basis = SelectField("Posted figures", choices=[("daily", "Daily results"), ("mtd", "Month-to-date snapshot")])
+    open_gross_basis = SelectField("Open-work gross", choices=[("estimated_margin", "Estimated using margins"), ("actual_cost", "Recorded using costs")])
+    posted_gross = DecimalField("Posted gross", validators=[InputRequired()])
+    posted_ros = IntegerField("Posted RO count", validators=[InputRequired()])
+    open_ros = IntegerField("Open RO count", validators=[InputRequired()])
+    open_gross = DecimalField("Gross in open work", validators=[InputRequired()])
+    posted_source = StringField("Posted source reference", validators=[InputRequired(), Length(max=300)])
+    wip_source = StringField("Full-WIP source reference", validators=[InputRequired(), Length(max=300)])
+    valuation_reference = StringField("Open gross valuation / margin reference", validators=[InputRequired(), Length(max=300)])
+
+
+@routesheet_bp.route("/throughput", methods=["GET", "POST"])
+@login_required
+@require_capability("routesheet.view")
+def throughput():
+    if current_user.is_operator or current_user.store_id is None:
+        abort(403)
+    store_id = current_user.store_id
+    now = datetime.now(timezone("America/Los_Angeles")).replace(tzinfo=None)
+    review = queue_review(saved_route_rows(store_id), now)
+    form = ThroughputFollowUpForm(fingerprint=review["fingerprint"])
+    pilot = current_app.config.get("MI_LOCAL_PILOT")
+    from utils.permissions import has_capability
+    can_follow = bool(pilot and pilot["store_id"] == store_id and has_capability("manage.view"))
+    daily_form = ThroughputDailyForm(prefix="daily")
+    daily_error = None
+    daily_result = None
+    daily_current = None
+    if request.method == "POST" and request.form.get("operation") == "daily":
+        from blueprints.management_intelligence import pilot_access
+        _, database = pilot_access()
+        if not can_follow:
+            abort(403)
+        if daily_form.validate_on_submit():
+            row = {name: field.data for name, field in daily_form._fields.items() if name != "csrf_token"}
+            try:
+                row.update(store_id=store_id, business_date=row["business_date"].isoformat(),
+                           as_of=timezone("America/Los_Angeles").localize(row["as_of"], is_dst=None).isoformat())
+                if daily_form.business_date.data > now.date() or daily_form.as_of.data > now:
+                    raise ValueError("Use a completed source cutoff, not a future date.")
+                with daily_records(database) as connection:
+                    record_snapshot(connection, row, store_id, current_user.username)
+            except ValueError as error:
+                daily_error = str(error)
+            except (AmbiguousTimeError, NonExistentTimeError):
+                daily_error = "That cutoff is ambiguous or does not exist at the daylight-saving transition. Verify the source time."
+            else:
+                return redirect(url_for(".throughput"))
+    elif request.method == "POST" and request.form.get("operation") == "daily_follow":
+        from blueprints.management_intelligence import pilot_access
+        from services.local_focus import snapshot_key
+        _, database = pilot_access()
+        if not can_follow:
+            abort(403)
+        if not FlaskForm().validate_on_submit():
+            abort(400)
+        with daily_records(database) as connection:
+            previous, current = latest_comparable(connection, store_id)
+        if not previous:
+            abort(409, description="Record matched daily sources before drafting the review.")
+        try:
+            compare_daily(previous, current, store_id)
+        except ValueError as error:
+            abort(409, description=str(error))
+        evidence_key = snapshot_key([previous, current])
+        if request.form.get("fingerprint") != evidence_key:
+            abort(409, description="The daily review changed. Review the current figures.")
+        scenario = dict(kind="daily", subject=f"Daily throughput {current['business_date']}",
+                        through=current["as_of"], evidence_key=evidence_key,
+                        sources=[previous, current],
+                        action="Review day-over-day posted gross and RO count alongside full-WIP count and gross. "
+                               "Reconcile prior-date revisions and valuation changes; identify the handoff to improve.",
+                        expected="Record the reconciled figures, the agreed action, and the next source comparison "
+                                 "showing whether production and the open-work balance improved.")
+        draft = snapshot_key(scenario)
+        session["throughput_draft"] = dict(key=draft, store_id=store_id,
+                                          user_id=current_user.get_id(), scenario=scenario)
+        return redirect(url_for("management_intelligence.overview", calculator="throughput", plan=draft))
+    elif request.method == "POST":
+        from blueprints.management_intelligence import pilot_access
+        pilot_access()
+        if not can_follow:
+            abort(403)
+        if not form.validate_on_submit():
+            abort(400)
+        if form.fingerprint.data != review["fingerprint"]:
+            abort(409, description="The route sheet changed. Review the current queues before assigning follow-up.")
+        row = next((row for row in review["rows"] if row["id"] == form.ro_id.data), None)
+        if row is None:
+            abort(404)
+        from services.local_focus import snapshot_key
+        scenario = dict(ro=row["ro"], status=row["status"], subject=f"RO {row['ro']}",
+                        through=now.isoformat(), evidence_key=review["fingerprint"],
+                        action=f"Review RO {row['ro']} with its ASM and technician. {row['check']}",
+                        expected=f"Record the verified next stage for RO {row['ro']}, the resolved or remaining hold, "
+                                 "the customer update, and evidence of completion or closure when confirmed.")
+        draft = snapshot_key(scenario)
+        session["throughput_draft"] = dict(key=draft, store_id=store_id,
+                                          user_id=current_user.get_id(), scenario=scenario)
+        return redirect(url_for("management_intelligence.overview", calculator="throughput", plan=draft))
+    if can_follow:
+        from services.local_focus import snapshot_key
+        from blueprints.management_intelligence import pilot_access
+        _, database = pilot_access()
+        with daily_records(database) as connection:
+            daily_previous, daily_current = latest_comparable(connection, store_id)
+        if daily_previous:
+            try:
+                daily_result = compare_daily(daily_previous, daily_current, store_id)
+                daily_result["fingerprint"] = snapshot_key([daily_previous, daily_current])
+            except ValueError as error:
+                daily_error = str(error)
+    movement = None
+    comparison_error = None
+    snapshots = current_app.config.get("THROUGHPUT_SNAPSHOTS", {}).get(store_id)
+    if snapshots:
+        try:
+            if len(snapshots) != 2:
+                raise ValueError("Two matched source snapshots are required.")
+            movement = compare_snapshots(*snapshots, store_id=store_id)
+        except (ValueError, KeyError, TypeError) as error:
+            comparison_error = str(error)
+    return render_template("throughput.html", title="Throughput", review=review, stages=STAGES,
+                           movement=movement, comparison_error=comparison_error, form=form,
+                           can_follow=can_follow, reviewed_at=now, daily_form=daily_form,
+                           daily_result=daily_result, daily_current=daily_current, daily_error=daily_error)
 
 
 def route_status_color(status):

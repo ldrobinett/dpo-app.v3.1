@@ -1,6 +1,12 @@
 """Explain what to check before using a calculator to change the shop’s plan."""
 
 CHECKS = {
+    "throughput": {
+        "label": "Throughput",
+        "limit": "Separate work waiting, work progressing, closure review and explicit closure; verify the next handoff.",
+        "trial": "Resolve one documented hold with an owner and a customer update.",
+        "verify": "Check the next source snapshot and record the actual stage, completion evidence and customer promise.",
+    },
     "sci_coverage": {
         "label": "Structural Concentration Indicator (SCI)",
         "limit": "Check where critical work relies on one person and identify a backup.",

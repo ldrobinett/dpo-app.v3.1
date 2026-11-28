@@ -55,6 +55,7 @@
         <div role="group" aria-labelledby="workspace-teams">
         <p class="workspace-section" id="workspace-teams">Teams</p>
         {% if can('routes.view') %}{{ item('routesheet.view_sheet', 'Route Sheet', 'fa-list-check') }}{% endif %}
+          {% if can('routesheet.view') %}{{ item('routesheet.throughput', 'Throughput', 'fa-arrow-right-arrow-left') }}{% endif %}
         {% if can('worklog.view') %}{{ item('worklog.work_logs', 'Work Log', 'fa-clock') }}{% endif %}
         {% if can('schedule.view') %}{{ item('schedule.schedule_calendar', 'Schedule', 'fa-calendar-days') }}{% endif %}
         {% if can('routesheet.view') %}{{ item('team_performance.team_performance', 'Team Performance', 'fa-chart-column') }}{% endif %}

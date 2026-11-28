@@ -1,0 +1,60 @@
+{% extends 'base.html' %}
+{% block content %}
+<header class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
+  <div><h1 class="h3 mb-1">Throughput</h1><p class="text-muted mb-0">Review day-over-day gross and RO count alongside the count and gross still in open work.</p></div>
+  <a class="btn btn-outline-secondary" href="{{ url_for('routesheet.view_sheet') }}">Route Sheet</a>
+</header>
+<section class="mb-4" aria-labelledby="dailyReviewTitle">
+  <h2 class="h5" id="dailyReviewTitle">Day-over-day operating review</h2>
+  {% if daily_result %}
+  <p>{{ daily_result.current.scope_key }} · {{ daily_result.previous.business_date }} → {{ daily_result.current.business_date }} · {{ 'MTD snapshot changes' if daily_result.posted_basis == 'mtd' else 'Daily posted results' }}</p>
+  <div class="table-responsive"><table class="table"><thead><tr><th>Measure</th><th>Previous</th><th>Current</th><th>Change</th><th>Change %</th></tr></thead><tbody>
+  {% for metric in daily_result.metrics %}<tr><th>{{ metric.label }}{% if metric.key == 'open_gross' and daily_result.estimated %} (estimated){% endif %}</th>
+  <td>{{ ('{:,.0f}' if metric.count else '${:,.2f}').format(metric.previous) }}</td><td>{{ ('{:,.0f}' if metric.count else '${:,.2f}').format(metric.current) }}</td>
+  <td>{{ ('{:+,.0f}' if metric.count else '${:+,.2f}').format(metric.change) }}</td><td>{{ '{:+,.1f}%'.format(metric.percent) if metric.percent is not none else 'Unavailable — zero baseline' }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if daily_result.posted_basis == 'mtd' %}<p><strong>The posted change includes the new day and revisions to earlier dates.</strong> Reconcile it to posted-day production and prior-date adjustments before calling it today's production.</p>{% endif %}
+  {% if daily_result.valuation_changed %}<p><strong>The open-gross valuation reference changed.</strong> Separate margin and valuation changes from changes in the work.</p>{% endif %}
+  <details><summary>Source cutoffs and references</summary>{% for source in [daily_result.previous, daily_result.current] %}<p>{{ source.business_date }} · {{ source.as_of }}<br>Posted: {{ source.posted_source }}<br>Full WIP: {{ source.wip_source }}<br>Valuation: {{ source.valuation_reference }}</p>{% endfor %}</details>
+  {% if can_follow %}<form method="post" class="mt-2">{{ form.csrf_token }}<input type="hidden" name="operation" value="daily_follow"><input type="hidden" name="fingerprint" value="{{ daily_result.fingerprint }}"><button class="btn btn-outline-primary" type="submit">Draft daily review follow-up</button></form>{% endif %}
+  {% else %}<p><strong>Day-over-day figures unavailable.</strong> Record two consecutive source dates for the same store, population and valuation basis. Missing history stays unavailable.</p>{% if daily_current %}<p>Latest saved date: {{ daily_current.business_date }} · {{ daily_current.scope_key }}.</p>{% endif %}{% endif %}
+  {% if daily_error %}<p class="text-danger">{{ daily_error }}</p>{% endif %}
+  <p class="small">Compare like-for-like gross and RO populations. Percent change uses the absolute previous balance; a zero baseline stays unavailable. Open-work gross is an ending balance, not additional posted gross. A lower open balance does not prove closure; reconcile additions, closures, corrections and changes in valuation. Completed work is a subset of full WIP.</p>
+  {% if can_follow %}<details{% if daily_form.errors %} open{% endif %}><summary>Record a reviewed daily report snapshot</summary>
+  <form method="post" class="mt-3">{{ daily_form.csrf_token }}<input type="hidden" name="operation" value="daily"><div class="row g-3">
+    {% for field in daily_form if field.name != daily_form.csrf_token.name %}<div class="col-12 col-md-6 col-xl-4">{{ field.label(class='form-label') }}{{ field(class='form-control') }}{% for error in field.errors %}<p class="text-danger small">{{ error }}</p>{% endfor %}</div>{% endfor %}
+  </div><p class="small mt-3">Use verified figures and source references from the daily report. An explicit zero is valid. Revisions are retained as new records. No financial values are inferred from the Route Sheet.</p><button class="btn btn-primary" type="submit">Save reviewed snapshot</button></form></details>{% endif %}
+</section>
+<p class="small">Saved Route Sheet state reviewed {{ reviewed_at.strftime('%b %d, %Y %I:%M %p') }} Pacific. Confirm source freshness and job status with the store. This review time is not a DMS export cutoff.</p>
+<div class="row g-2 mb-3" aria-label="Saved repair order queues">
+{% for key, label in stages.items() %}
+  <div class="col-6 col-lg-2"><div class="border rounded p-3 h-100"><div class="small text-muted">{{ label }}</div><strong class="fs-3">{{ review.counts[key] }}</strong></div></div>
+{% endfor %}
+</div>
+<p><strong>{{ review.open_count }} saved open ROs</strong> · {{ review.past_promises }} past recorded promise · {{ review.missing_promises }} without a promise time.</p>
+<p class="small">Ready-to-post, labor-posted and pre-invoiced statuses identify a closure review queue. They do not independently prove all work is physically complete. Explicitly closed is the saved stock of closed ROs, not today's closure count. An RO delay does not establish technician lost time.</p>
+<section class="mb-4" aria-labelledby="movementTitle">
+  <h2 class="h5" id="movementTitle">What moved between snapshots?</h2>
+  {% if movement %}
+  <p>{{ movement.previous_as_of }} → {{ movement.current_as_of }}</p>
+  <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Beginning open</th><th>Newly observed open</th><th>Reopened</th><th>Explicit close transitions</th><th>Missing — unresolved</th><th>Ending open</th></tr></thead>
+  <tbody><tr><td>{{ movement.beginning_open }}</td><td>{{ movement.newly_observed|length }}</td><td>{{ movement.reopened|length }}</td><td>{{ movement.explicit_closures|length }}</td><td>{{ movement.missing|length }}</td><td>{{ movement.ending_open }}</td></tr></tbody></table></div>
+  <p class="small">{{ movement.carryover|length }} ROs remain open in both snapshots. Newly observed does not establish a new arrival. Missing does not establish completion or closure. Reconcile missing records: {{ movement.missing|join(', ') or 'None' }}.</p>
+  <details><summary>Source references and observed status changes</summary><ul>{% for ref in movement.references %}<li>{{ ref }}</li>{% endfor %}</ul>
+  <ul>{% for change in movement.stage_changes %}<li>RO {{ change.ro }}: {{ change.before }} → {{ change.after }}</li>{% else %}<li>No observed status changes.</li>{% endfor %}</ul></details>
+  {% else %}
+  <p><strong>Movement unavailable.</strong> Two complete, store-matched full-WIP snapshots with matching filters, source references and known cutoffs are required.</p>
+  {% if comparison_error %}<p class="text-danger">{{ comparison_error }}</p>{% endif %}
+  {% endif %}
+  <p class="small text-muted">Arrivals, physical completions, throughput rates, cycle time, waiting time and posted gross remain unavailable without their own reconciled event and period evidence. Booked hours and WIP balances are separate measures.</p>
+</section>
+<section aria-labelledby="handoffTitle"><h2 class="h5" id="handoffTitle">Review the next handoff</h2>
+<p>Use the morning meeting and 10 / 2 / 4 shop walks to confirm the obstacle, assign the next action, and check what changed.</p>
+<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>RO</th><th>Saved status</th><th>ASM / technician</th><th>Recorded promise</th><th>What to verify</th>{% if can_follow %}<th>Follow-up</th>{% endif %}</tr></thead><tbody>
+{% for row in review.rows %}<tr><td>{{ row.ro }}</td><td>{{ row.status or 'Unspecified' }}</td><td>{{ row.advisor }}<br>{{ row.technician }}</td><td>{{ row.promise or 'Not recorded' }}{% if row.past_promise %}<br><strong>Past promise</strong>{% endif %}</td><td>{{ row.check }}</td>
+{% if can_follow %}<td><form method="post">{{ form.csrf_token }}<input type="hidden" name="fingerprint" value="{{ review.fingerprint }}"><input type="hidden" name="ro_id" value="{{ row.id }}"><button class="btn btn-sm btn-outline-primary" type="submit">Draft follow-up</button></form></td>{% endif %}</tr>
+{% else %}<tr><td colspan="6">No saved open repair orders.</td></tr>{% endfor %}
+</tbody></table></div>
+{% if can_follow %}<p class="small">Drafts use the local pilot's Action &amp; Follow-Up and MI Recap. The manager chooses the owner, due date and expected result. Verify completion and the business result separately.</p>{% endif %}
+</section>
+{% endblock %}

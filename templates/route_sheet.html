@@ -173,6 +173,7 @@
         <div class="card-body">
             <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
                 <h2 class="h6 mb-0" id="routePulseTitle">Route Sheet Throughput Board</h2>
+                <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('routesheet.throughput') }}">Review throughput</a>
                 <nav class="btn-group btn-group-sm route-view-toggle" aria-label="Repair order view">
                     <a id="routeOpenView" class="btn {{ 'btn-outline-secondary' if show_closed else 'btn-secondary' }}"
                        href="{{ url_for('routesheet.view_sheet') }}"{% if not show_closed %} aria-current="page"{% endif %}>Open</a>

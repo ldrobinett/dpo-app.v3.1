@@ -112,6 +112,7 @@ def overview():
         "uvi_coverage": "uvi_coverage",
         "tsi_development": "tsi_development",
         "sci_coverage": "sci_coverage",
+        "throughput": "throughput",
     }.get(calculator)
     if scenario_name and draft_key:
         draft = session.get(f"{scenario_name}_draft", {})
@@ -120,6 +121,21 @@ def overview():
             abort(404, description="Open the source page and draft the follow-up again.")
         scenario = draft["scenario"]
         snapshot[scenario_name] = scenario
+        if scenario_name == "throughput":
+            from services.throughput import queue_review, saved_route_rows
+            now = datetime.now(timezone("America/Los_Angeles")).replace(tzinfo=None)
+            if scenario.get("kind") == "daily":
+                from services.throughput_daily import daily_records, latest_comparable
+                with daily_records(database) as connection:
+                    latest = latest_comparable(connection, pilot["store_id"])
+                current_key = snapshot_key(list(latest))
+                reason = f"Review the source-backed changes in {scenario['subject']}."
+            else:
+                current_key = queue_review(saved_route_rows(pilot["store_id"]), now)["fingerprint"]
+                reason = f"Verify the next handoff for RO {scenario['ro']} (saved status: {scenario['status']})."
+            if current_key != scenario["evidence_key"]:
+                abort(409, description="The throughput evidence changed. Draft the follow-up again.")
+            focus.update(reason=reason, action=scenario["action"])
         if scenario_name == "sci_coverage":
             focus.update(
                 reason=f"Check who can cover {scenario['subject']} when the usual person is out.",

@@ -76,7 +76,17 @@
 
 {% include "local_mi_technician_review.html" %}
 
-{% if scenario and calculator == 'sci_coverage' %}
+{% if scenario and calculator == 'throughput' %}
+<aside class="workspace-evidence-note" aria-label="Throughput source review">
+    <strong>{{ scenario.subject }}</strong><span>Evidence through {{ scenario.through }}. Confirm the reported condition and choose the next action.</span>
+</aside>
+{% if scenario.kind == 'daily' %}
+<details class="mb-3"><summary>Daily report figures supporting this review</summary>
+{% for source in scenario.sources %}<p>{{ source.business_date }} · {{ source.scope_key }} · {{ source.posted_basis|upper }}<br>
+Posted gross ${{ source.posted_gross }} · Posted ROs {{ source.posted_ros }} · Open ROs {{ source.open_ros }} · Open gross ${{ source.open_gross }} ({{ 'estimated using margins' if source.open_gross_basis == 'estimated_margin' else 'recorded using costs' }})<br>
+Posted: {{ source.posted_source }} · Full WIP: {{ source.wip_source }} · Valuation: {{ source.valuation_reference }}</p>{% endfor %}
+</details>{% endif %}
+{% elif scenario and calculator == 'sci_coverage' %}
 <aside class="workspace-evidence-note" aria-label="Structural Concentration Indicator coverage">
     <strong>{{ scenario.subject }}</strong>
     <span>{% if scenario.primary %}{{ scenario.primary }} · {% endif %}

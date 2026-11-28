@@ -74,7 +74,9 @@ def action_rows(connection, store_id, today):
         row = dict(record)
         snapshot = json.loads(row.pop("snapshot"))
         row["calculator"] = snapshot.get("calculator")
-        row["subject"] = snapshot.get("tsi_development", {}).get("job") or snapshot.get("sci_coverage", {}).get("subject")
+        row["subject"] = (snapshot.get("tsi_development", {}).get("job")
+                          or snapshot.get("sci_coverage", {}).get("subject")
+                          or snapshot.get("throughput", {}).get("subject"))
         row["stage"], row["work_status"], row["result_status"] = action_status(
             row["due_date"], row["latest_completion"], row["latest_outcome"], today,
         )
