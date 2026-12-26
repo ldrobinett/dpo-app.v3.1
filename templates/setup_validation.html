@@ -56,16 +56,16 @@
 <div class="card"><div class="card-body">
     <div class="d-flex flex-wrap gap-2 justify-content-between"><h2 class="h5">Review monthly technician schedules</h2>
         <a class="btn btn-sm btn-outline-primary" href="{{ url_for('schedule.schedule_calendar', view='month', date=month.isoformat()) }}">Open month calendar</a></div>
-    <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Technician</th><th>CSV work pattern</th><th>Saved working days / shifts</th><th>Exceptions</th><th>Status</th></tr></thead>
+    <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Technician</th><th>CSV work pattern</th><th>Saved working days / shifts</th><th>Exceptions</th><th>Status</th><th></th></tr></thead>
     <tbody>{% for row in rows %}<tr>
         <td>{{ row.member.name }} (#{{ row.member.tech_number or '—' }})</td>
-        <td>{% if row.source and row.source.pattern %}{% for day in row.source.pattern.days %}{{ weekdays[day] }}{% if not loop.last %}; {% endif %}{% endfor %} · {{ row.source.shifts|length }} prospective dates<br><small>{{ row.source.pattern.times.start_time[:5] }}–{{ row.source.pattern.times.end_time[:5] }}</small>{% else %}—{% endif %}</td>
+        <td>{% if row.source and row.source.pattern %}{% for day in row.source.pattern.days %}{{ weekdays[day] }}{% if not loop.last %}; {% endif %}{% endfor %}<br><small>{{ row.source.pattern.times.start_time[:5] }}–{{ row.source.pattern.times.end_time[:5] }}{% if row.source.pattern.times.lunch_start %} · Lunch {{ row.source.pattern.times.lunch_start[:5] }}–{{ row.source.pattern.times.lunch_end[:5] }}{% endif %}</small>{% else %}—{% endif %}</td>
         <td>{{ row.work }} shifts · {{ row.working_days or '—' }}<br><small>{{ row.patterns|join(', ') }}</small></td>
         <td>{% for label, count in row.exceptions.items() %}{{ label }}: {{ count }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>
         <td>{% if not row.schedule_valid %}<span class="text-warning-emphasis">Needs review</span>{% elif row.source_diff %}<span class="text-warning-emphasis">{{ row.source_diff }} CSV dates differ — review</span>{% else %}<span class="text-success">Entries present</span>{% endif %}</td>
-    </tr>{% else %}<tr><td colspan="5">No active technicians.</td></tr>{% endfor %}</tbody></table></div>
+        <td>{% if month.strftime('%Y-%m') >= current_month_key %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('schedule.generate_schedule', setup_step='schedule', month=month_key, member=row.member.id, load_pattern=1) }}">Adjust schedule</a>{% endif %}</td>
+    </tr>{% else %}<tr><td colspan="6">No active technicians.</td></tr>{% endfor %}</tbody></table></div>
     <div class="d-flex flex-wrap gap-2">
-        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('schedule.generate_schedule') }}">Adjust recurring schedules</a>
         <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('schedule.schedules') }}">Manage PTO / Training</a>
         <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('onboarding.bulk_schedule', month=month_key) }}">Optional bulk corrections</a>
     </div>

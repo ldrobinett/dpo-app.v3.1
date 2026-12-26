@@ -13,7 +13,7 @@ from extensions import db
 from models import ASM, ScheduleEntry, Team, TeamMember
 from services.initial_roster import (FIELDS, WEEKDAYS, apply_roster_plan, planning_value,
                                      read_roster_csv, roster_plan)
-from services.store_setup import active_roster, governed_coverage, month_bounds, setup_steps, valid_shift, step_url
+from services.store_setup import active_roster, governed_coverage, month_bounds, operating_today, setup_steps, valid_shift, step_url
 from utils.permissions import require_capability
 from services.setup_review import last_receipt, write_receipt, record_review
 
@@ -107,8 +107,9 @@ def register_initial_setup(blueprint):
                 _path(identifier).unlink(missing_ok=True)
                 session.pop("setup_initial_preview", None)
                 flash(f"Initial roster applied: {counts['people']} people added, "
-                      f"{counts['levels']} technician levels recorded, {counts['dpos']} planning DPOs initialized, {counts['shifts']} schedule entries added, "
-                      f"{counts['protected']} exceptions protected. Existing identities, established DPOs and scheduled dates were retained.", "success")
+                      f"{counts['levels']} technician levels recorded, {counts['dpos']} planning DPOs saved, {counts['shifts']} schedule entries added, "
+                      f"{counts['updated_shifts']} updated, {counts['removed_shifts']} removed, "
+                      f"{counts['protected']} exceptions protected. Past dates and V5 DPO authority were unchanged.", "success")
                 return redirect(url_for("onboarding.review_people", month=month_key))
             previous = session.pop("setup_initial_preview", None)
             if previous:
@@ -154,16 +155,29 @@ def register_initial_setup(blueprint):
             duplicate = len({s.date for s in records}) != len(records)
             planned = planning_value(m)
             shift_by_date = {s.date.isoformat(): s for s in records}
-            differences = []
-            if person_source:
+            differences = set()
+            if person_source and person_source["pattern"]:
+                pattern = person_source["pattern"]
+                # Compare actual saved dates against the CSV, including additional
+                # weekday work added during a one-off correction.
                 for proposed in person_source["shifts"]:
                     saved = shift_by_date.get(proposed["date"])
-                    if not saved:
-                        differences.append(proposed["date"])
+                    if proposed["action"] == "Remove":
+                        if saved and saved.schedule_type == "WORK":
+                            differences.add(proposed["date"])
+                    elif proposed["action"] == "Protected":
+                        continue
+                    elif not saved:
+                        differences.add(proposed["date"])
                     elif saved.schedule_type == "WORK" and (proposed["kind"] != "WORK" or any(
                             (getattr(saved, key).isoformat() if getattr(saved, key) else None) != value
                             for key, value in proposed["times"].items())):
-                        differences.append(proposed["date"])
+                        differences.add(proposed["date"])
+                if person_source["shifts"]:
+                    first_source = min(proposed["date"] for proposed in person_source["shifts"])
+                    for saved in work:
+                        if saved.date.isoformat() >= first_source and saved.date.weekday() not in pattern["days"]:
+                            differences.add(saved.date.isoformat())
             identity_diff = bool(person_source and (
                 person_source["name"] != m.name or person_source["team"] != m.team.name))
             level_diff = bool(person_source and person_source["level"] != (m.tech_level or "").strip())
@@ -195,6 +209,7 @@ def register_initial_setup(blueprint):
         return render_template("setup_validation.html", title=steps[kind]["title"], kind=kind, store=store,
             month=month, month_key=month_key, step=step, receipt=receipt, rows=rows, advisors=advisors,
             form=form, following=step_url(following, month_key), weekdays=WEEKDAYS,
+            current_month_key=operating_today().strftime("%Y-%m"),
             teams=Team.query.filter_by(store_id=store.id).order_by(Team.name).all(),
             verified=governed_coverage(store.id, members, start, end) if kind == "dpo" else None)
 

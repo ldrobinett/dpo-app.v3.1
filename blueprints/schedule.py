@@ -565,6 +565,82 @@ def generate_schedule():
     )
     form.team_member.query = member_query.order_by(TeamMember.name)
     created_schedules = None
+    from services.store_setup import month_bounds, operating_today, parse_month, valid_shift
+    from services.setup_review import last_receipt
+    guided = request.args.get("setup_step") == "schedule"
+    month_key = None
+    prefill_message = None
+    if guided:
+        try:
+            selected_month = parse_month(request.args.get("month"))
+        except ValueError:
+            abort(400)
+        month_key = selected_month.strftime("%Y-%m")
+        first, last = month_bounds(selected_month)
+
+    if request.method == "GET" and request.args.get("load_pattern") == "1":
+        member = member_query.filter(TeamMember.id == request.args.get("member", type=int)).first()
+        if not member:
+            abort(404)
+        if guided:
+            range_start, range_end = max(first, operating_today()), last
+        else:
+            try:
+                range_start = date.fromisoformat(request.args["start"]) if request.args.get("start") else operating_today()
+                range_end = date.fromisoformat(request.args["end"]) if request.args.get("end") else month_bounds(range_start)[1]
+            except ValueError:
+                abort(400)
+        if range_start > range_end:
+            abort(400, "Choose a current or future schedule range.")
+        form.team_member.data = member
+        form.start_date.data, form.end_date.data = range_start, range_end
+        form.operation.data = "replace"
+        saved = ScheduleEntry.query.filter_by(team_member_id=member.id).filter(
+            ScheduleEntry.date.between(range_start, range_end)).order_by(ScheduleEntry.date).all()
+        work = [entry for entry in saved if entry.schedule_type == "WORK"]
+        fields = ("start_time", "end_time", "lunch_start", "lunch_end")
+        signatures = {tuple(getattr(entry, key) for key in fields) for entry in work}
+        import_pattern = None
+        receipt = last_receipt(store_id, range_start.strftime("%Y-%m"))
+        if receipt and range_start.year == range_end.year and range_start.month == range_end.month:
+            source = next((row for row in receipt["plan"]
+                if row["kind"] == "TECH" and row["number"] == str(member.tech_number or "").strip()
+                and row["name"] == member.name and row["team"] == member.team.name), None)
+            if source and source["pattern"]:
+                import_pattern = source["pattern"]
+        # Prefer the imported pattern if it still matches every editable date.
+        # Protected exceptions may hide a recurring weekday entirely.
+        if import_pattern and len({entry.date for entry in saved}) != len(saved):
+            import_pattern = None
+        if import_pattern:
+            by_date = {entry.date: entry for entry in saved}
+            holidays = get_holiday_dates(range_start.year, range_start.month, range_start.month)
+            day = range_start
+            while day <= range_end:
+                entry = by_date.get(day)
+                selected = day.weekday() in import_pattern["days"]
+                if not entry or entry.schedule_type == "WORK":
+                    if bool(entry) != (selected and day not in holidays) or (entry and any(
+                        (getattr(entry, key).isoformat() if getattr(entry, key) else None) != import_pattern["times"][key]
+                        for key in fields)):
+                        import_pattern = None
+                        break
+                day += timedelta(days=1)
+        if import_pattern:
+            form.days_of_week.data = import_pattern["days"]
+            for key in fields:
+                value = import_pattern["times"][key]
+                getattr(form, key).data = time.fromisoformat(value) if value else None
+            prefill_message = "Imported working days and shift times loaded. Change only what you need."
+        elif work and len(signatures) == 1 and all(valid_shift(entry) for entry in work) and len({entry.date for entry in saved}) == len(saved):
+            form.days_of_week.data = sorted({entry.date.weekday() for entry in work})
+            for key, value in zip(fields, next(iter(signatures))):
+                getattr(form, key).data = value
+            prefill_message = "Saved working days and shift times loaded. Check the pattern before saving."
+        else:
+            prefill_message = "No single saved shift pattern could be loaded. Review individual dates in the calendar, or enter an intentional replacement pattern."
+        created_schedules = saved
+
 
     if form.validate_on_submit():
         start_date = form.start_date.data
@@ -580,6 +656,8 @@ def generate_schedule():
             target_name = form.team.data.name
 
         try:
+            if guided and (start_date < max(first, operating_today()) or end_date > last or not form.team_member.data):
+                raise ValueError("Adjust one technician for today or later within the selected setup month.")
             # PostgreSQL locks include dates without existing entries by locking
             # their technicians first. Keep acquisition order stable across teams.
             members = target_query.order_by(TeamMember.id).with_for_update(of=TeamMember).all()
@@ -608,6 +686,8 @@ def generate_schedule():
             for entry in plan.deletes:
                 db.session.delete(entry)
             for entry, values in plan.updates:
+                if guided and not form.notes.data and entry.notes and values["schedule_type"] == "WORK":
+                    values["notes"] = entry.notes
                 for key, value in values.items():
                     setattr(entry, key, value)
             db.session.add_all([ScheduleEntry(**values) for values in plan.creates])
@@ -626,6 +706,9 @@ def generate_schedule():
                 f'{plan.unchanged} unchanged, {plan.protected} protected exceptions.',
                 'success',
             )
+            # Return to the guided review rather than requiring another setup entry.
+            if guided:
+                return redirect(url_for("onboarding.review_schedule", month=month_key))
             # POST/Redirect/GET prevents browser refresh from reapplying a save.
             return redirect(url_for(
                 'schedule.generate_schedule', start=start_date.isoformat(),
@@ -660,4 +743,5 @@ def generate_schedule():
             flash('The saved schedule view has an invalid date range or target.', 'warning')
 
     return render_template('generate_schedules.html', title='Create/Modify Team Schedules',
-                           form=form, created_schedules=created_schedules)
+                           form=form, created_schedules=created_schedules, guided=guided, month_key=month_key,
+                           prefill_message=prefill_message)

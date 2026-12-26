@@ -2,7 +2,10 @@
 
 {% block content %}
 <div class="container mt-4">
-    <h2 class="mb-4">{{ title }}</h2>
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2 class="mb-0">{{ "Adjust Technician Schedule" if guided else title }}</h2>
+        {% if guided %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('onboarding.review_schedule', month=month_key) }}">Back to Schedule Review</a>{% endif %}
+    </div>
 
     <div class="card shadow-sm mb-4">
         <div class="card-body">
@@ -14,7 +17,8 @@
                 PTO, training, holidays, days off and other exceptions are always preserved.
             </p>
 
-            <form method="POST" action="{{ url_for('schedule.generate_schedule') }}">
+            {% if prefill_message %}<div class="alert alert-info">{{ prefill_message }}</div>{% endif %}
+            <form method="POST" action="{{ url_for('schedule.generate_schedule', setup_step='schedule' if guided else None, month=month_key) }}">
                 {{ form.hidden_tag() }}
 
                 {% if form.errors %}
@@ -53,6 +57,7 @@
                     <div class="col-md-6">
                         {{ form.team_member.label(class="form-label") }}
                         {{ form.team_member(class="form-select") }}
+                        {% if not guided %}<button type="button" id="load-saved-pattern" class="btn btn-sm btn-outline-primary mt-2">Load saved schedule</button>{% endif %}
                         {% for error in form.team_member.errors %}
                             <span class="text-danger d-block">[{{ error }}]</span>
                         {% endfor %}
@@ -109,7 +114,7 @@
                     </div>
                 </fieldset>
                 
-                {{ form.submit(class="btn btn-success") }}
+                {{ form.submit(class="btn btn-success", value="Save & Return to Review" if guided else "Save Schedule") }}
             </form>
         </div>
     </div>
@@ -152,4 +157,23 @@
     {% endif %}
 
 </div>
+{% if not guided %}
+<script>
+document.getElementById('load-saved-pattern').addEventListener('click', () => {
+    const member = document.getElementById('team_member').value;
+    if (!member || member === '__None') {
+        document.getElementById('team_member').focus();
+        return;
+    }
+    const url = new URL(window.location.pathname, window.location.origin);
+    url.searchParams.set('member', member);
+    url.searchParams.set('load_pattern', '1');
+    for (const [field, param] of [['start_date', 'start'], ['end_date', 'end']]) {
+        const value = document.getElementById(field).value;
+        if (value) url.searchParams.set(param, value);
+    }
+    window.location.href = url;
+});
+</script>
+{% endif %}
 {% endblock %}

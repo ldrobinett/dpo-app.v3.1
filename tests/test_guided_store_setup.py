@@ -309,7 +309,7 @@ def test_single_roster_creates_people_planning_dpo_and_monthly_patterns(app):
     assert b"not a verified V5 DPO" in c.get(f"/manage/store-setup/review-dpo?month={month(selected)}").data
 
 
-def test_initial_import_preserves_existing_values_exceptions_and_is_repeatable(app):
+def test_initial_import_updates_planning_and_preserves_exceptions_and_is_repeatable(app):
     c = signed_in(app)
     selected = upcoming_month()
     holiday_or_workday = selected
@@ -318,10 +318,10 @@ def test_initial_import_preserves_existing_values_exceptions_and_is_repeatable(a
         db.session.add(ScheduleEntry(team_member_id=1, date=holiday_or_workday, schedule_type="PTO"))
         db.session.commit()
     review = initial_preview(c, csv_text, selected)
-    assert b"Existing planning DPO retained" in review.data and b"1 protected" in review.data
+    assert b"Saved operational planning inputs will be updated" in review.data and b"1 protected" in review.data
     assert initial_apply(c, review, selected).status_code == 302
     with app.app_context():
-        assert db.session.get(TeamMember, 1).daily_production_objective == 8
+        assert db.session.get(TeamMember, 1).daily_production_objective == 9
         assert ScheduleEntry.query.filter_by(team_member_id=1, date=holiday_or_workday).one().schedule_type == "PTO"
         count = ScheduleEntry.query.count()
         assert count > 1
@@ -461,7 +461,7 @@ def test_excel_unpadded_times_are_accepted_in_both_csv_imports(app):
     assert b'name="preview_id"' in preview.data
 
 
-def test_initial_roster_updates_matching_existing_tech_level_only_after_review(app):
+def test_initial_roster_updates_matching_existing_tech_level_and_dpo_only_after_review(app):
     c = signed_in(app)
     selected = upcoming_month()
     contents = INITIAL_HEADER + "Tech,One,001,Team 1,Master Tech,,,Mon;Tue;Wed;Thu;Fri,7:00,16:00,12:00,13:00,,9.1\n"
@@ -474,8 +474,8 @@ def test_initial_roster_updates_matching_existing_tech_level_only_after_review(a
     with app.app_context():
         person = db.session.get(TeamMember, 1)
         assert person.tech_level == "Master Tech"
-        # Level is a current descriptive field. DPO and existing identity are protected.
-        assert person.daily_production_objective == 8
+        # Reviewed CSV updates current descriptive and planning fields, not the identity.
+        assert person.daily_production_objective == 9.1
         assert person.team_id == 1
         assert ScheduleEntry.query.filter_by(team_member_id=1, schedule_type="WORK").count() > 0
     review = c.get(f"/manage/store-setup/review-people?month={month(selected)}")
@@ -496,3 +496,85 @@ def test_missing_tech_level_blocks_team_validation_without_fabricating_value(app
         assert not step["input_valid"] and step["status"] == "review"
     review = c.get(f"/manage/store-setup/review-people?month={month(selected)}")
     assert b"Missing level" in review.data and b"Validate &amp; Continue" not in review.data
+
+
+def test_initial_csv_replaces_ordinary_work_pattern_and_prefills_schedule_editor(app):
+    c = signed_in(app)
+    selected = upcoming_month()
+    monday = selected + timedelta(days=(0 - selected.weekday()) % 7)
+    tuesday = monday + timedelta(days=1)
+    wednesday = monday + timedelta(days=2)
+    saturday = monday + timedelta(days=5)
+    with app.app_context():
+        db.session.add_all([
+            ScheduleEntry(team_member_id=1, date=monday, schedule_type="WORK", start_time=time(8), end_time=time(17)),
+            ScheduleEntry(team_member_id=1, date=tuesday, schedule_type="PTO", notes="Approved absence"),
+            ScheduleEntry(team_member_id=1, date=saturday, schedule_type="WORK", start_time=time(8), end_time=time(17)),
+            ScheduleEntry(team_member_id=2, date=monday, schedule_type="WORK", start_time=time(8), end_time=time(17)),
+        ])
+        db.session.commit()
+    contents = INITIAL_HEADER + "Tech,One,001,Team 1,A,480,2,Mon;Tue;Wed;Thu;Fri,7:00,16:00,12:00,13:00,,10.5\n"
+    preview = initial_preview(c, contents, selected)
+    assert b"1 to update" in preview.data and b"1 to remove" in preview.data and b"1 protected" in preview.data
+    with app.app_context():
+        assert db.session.get(TeamMember, 1).daily_production_objective == 8
+        assert ScheduleEntry.query.filter_by(team_member_id=1, date=saturday).count() == 1
+    assert initial_apply(c, preview, selected).status_code == 302
+    with app.app_context():
+        person = db.session.get(TeamMember, 1)
+        assert (person.daily_production_objective, person.hist_frh_total, person.hist_vacation_days) == (10.5, 480, 2)
+        assert ScheduleEntry.query.filter_by(team_member_id=1, date=monday).one().start_time == time(7)
+        assert ScheduleEntry.query.filter_by(team_member_id=1, date=tuesday).one().notes == "Approved absence"
+        assert ScheduleEntry.query.filter_by(team_member_id=1, date=saturday).count() == 0
+        assert ScheduleEntry.query.filter_by(team_member_id=2, date=monday).one().start_time == time(8)
+    page = c.get(f"/manage/store-setup/review-schedules?month={month(selected)}")
+    assert b"Adjust schedule" in page.data
+    editor = c.get(f"/generate_schedule?setup_step=schedule&month={month(selected)}&member=1&load_pattern=1")
+    assert editor.status_code == 200 and b"Imported working days and shift times loaded" in editor.data
+    html = editor.get_data(as_text=True)
+    for i in range(5):
+        assert re.search(fr'<input[^>]*checked[^>]*id="days_of_week-{i}"|<input[^>]*id="days_of_week-{i}"[^>]*checked', html)
+    assert re.search(r'<input[^>]*id="start_time"[^>]*value="07:00"', html)
+    from services.store_setup import month_bounds
+    result = c.post(f"/generate_schedule?setup_step=schedule&month={month(selected)}", data=dict(
+        team="__None", team_member="1", start_date=selected.isoformat(), end_date=month_bounds(selected)[1].isoformat(),
+        days_of_week=["0", "1", "2", "3", "4"], start_time="08:00", end_time="16:00",
+        lunch_start="12:00", lunch_end="13:00", operation="replace", confirm_replace="y"))
+    assert result.status_code == 302 and "review-schedules" in result.location
+    with app.app_context():
+        assert ScheduleEntry.query.filter_by(team_member_id=1, date=wednesday).one().start_time == time(8)
+        assert ScheduleEntry.query.filter_by(team_member_id=1, date=tuesday).one().schedule_type == "PTO"
+    assert c.get(f"/generate_schedule?setup_step=schedule&month={month(selected)}&member=2&load_pattern=1").status_code == 404
+
+
+def test_initial_csv_dpo_update_does_not_modify_governed_record(app):
+    from mi_v5.models import Enterprise, ManagedStore as CanonicalStore, Department, Employee
+    selected = upcoming_month()
+    with app.app_context():
+        enterprise = Enterprise(name="Test", enterprise_code="TT", slug="test",
+                                country_code="US", default_timezone="America/Los_Angeles")
+        db.session.add(enterprise); db.session.flush()
+        scope = CanonicalStore(enterprise_id=enterprise.id, name="Store 1", store_code="STORE1",
+                               slug="store-1", timezone="America/Los_Angeles", country_code="US",
+                               external_reference="legacy_managed_store:1")
+        db.session.add(scope); db.session.flush()
+        department = Department(enterprise_id=enterprise.id, managed_store_id=scope.id,
+                                name="Service", code="SERVICE", department_type="service")
+        employee = Employee(enterprise_id=enterprise.id, employee_number="MGR", first_name="Test", last_name="Manager")
+        db.session.add_all([department, employee]); db.session.flush()
+        record = TechnicianDPORecord(enterprise_id=enterprise.id, managed_store_id=scope.id,
+            department_id=department.id, legacy_team_member_id=1, effective_from=selected,
+            dpo_value=8, calculation_mode="manual", authority_status="verified",
+            authorized_by_id=employee.id, authorization_reason="Reviewed",
+            calculation_inputs_json='{"source": "reviewed"}', source_reference="fixture")
+        db.session.add(record); db.session.commit()
+    c = signed_in(app)
+    text = INITIAL_HEADER + "Tech,One,001,Team 1,A,480,2,Mon;Tue;Wed;Thu;Fri,7:00,16:00,12:00,13:00,,10.5\n"
+    page = initial_preview(c, text, selected)
+    assert b"V5 governed DPO records remain unchanged" in page.data
+    assert initial_apply(c, page, selected).status_code == 302
+    with app.app_context():
+        assert db.session.get(TeamMember, 1).daily_production_objective == 10.5
+        saved = TechnicianDPORecord.query.one()
+        assert saved.dpo_value == 8 and saved.authority_status == "verified"
+        assert saved.calculation_inputs_json == '{"source": "reviewed"}' and saved.source_reference == "fixture"

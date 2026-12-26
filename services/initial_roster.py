@@ -1,7 +1,7 @@
 """One reviewed source CSV for initial people, planning DPO and work patterns.
 
-Existing identities, nonblank DPO inputs, and scheduled dates are retained.
-Current technician levels are reviewed and saved from the CSV.
+Reviewed CSV levels, planning inputs and prospective ordinary work shifts
+are applied together. Existing identities, past shifts and exceptions are protected.
 This initializes legacy planning inputs, never canonical DPO authorization.
 """
 import csv
@@ -134,7 +134,7 @@ def roster_plan(store_id, rows, month, *, lock=False):
     governed_ids = set()
     if inspect(db.session.connection()).has_table("technician_dpo_records"):
         from mi_v5.models import TechnicianDPORecord
-        # Fail safe even if a historical record exists: do not change its legacy source.
+        # Canonical records are immutable; current legacy planning is separate.
         governed_ids = {r[0] for r in db.session.query(TechnicianDPORecord.legacy_team_member_id)
             .filter(TechnicianDPORecord.legacy_team_member_id.in_([t.id for t in techs])).all()}
     holiday_dates = get_holiday_dates(month.year, month.month, month.month)
@@ -193,16 +193,24 @@ def roster_plan(store_id, rows, month, *, lock=False):
                        if old and kind == "TECH" else None)
             if history and any(isinstance(v, float) and not math.isfinite(v) for v in history.values()):
                 raise ValueError("Existing planning inputs are invalid; correct them individually first.")
-            initialize_dpo = bool(can_initialize and dpo["value"] is not None and
-                (old is None or (old.id not in governed_ids and old.daily_production_objective is None
-                                  and old.dpo_calculation_mode != "calculated"
-                                  and old.hist_frh_total is None and old.hist_days_in_period is None)))
+            # Blank historical inputs do not erase existing evidence. Explicit
+            # positive DPO wins; otherwise materialize the CSV's calculated value.
+            target_inputs = {}
+            dpo_action = "Missing" if kind == "TECH" else None
             if can_initialize:
+                if dpo["value"] is not None:
+                    target_inputs.update(daily_production_objective=dpo["value"], dpo_calculation_mode="manual")
+                    if dpo["hours"] is not None:
+                        target_inputs.update(hist_frh_total=dpo["hours"], hist_days_in_period=50,
+                            hist_vacation_days=dpo["days_off"], hist_training_days=0, expected_lift_percent=100)
+                    dpo_action = ("Initialize" if old is None or old_dpo is None else
+                        "Update" if any(history[k] != v for k, v in target_inputs.items()) else "Existing")
+                    if dpo_action == "Update":
+                        warnings.append("Saved operational planning inputs will be updated from the CSV.")
+                    if old and old.id in governed_ids:
+                        warnings.append("V5 governed DPO records remain unchanged; this updates operational planning only.")
                 if dpo["value"] is None or dpo["value"] <= 0:
                     warnings.append("No positive planning DPO in the CSV. Review the technician's input.")
-                    initialize_dpo = False
-                elif not initialize_dpo and old_dpo != dpo["value"]:
-                    warnings.append("Existing planning DPO retained; review the difference individually.")
                 if not pattern:
                     warnings.append("No working pattern supplied. Review schedules individually.")
             old_shifts = existing[old.id] if old and kind == "TECH" else []
@@ -213,24 +221,32 @@ def roster_plan(store_id, rows, month, *, lock=False):
             if can_initialize and pattern:
                 day = max(start, today)
                 while day <= end:
-                    if day.weekday() in pattern["days"]:
-                        prior = by_date[day.isoformat()]
-                        if len(prior) > 1:
-                            raise ValueError(f"Duplicate existing shifts on {day}; correct the schedule first.")
-                        kind_day = "HOLIDAY" if day in holiday_dates else "WORK"
-                        times = {key: None for key in TIME_FIELDS} if kind_day == "HOLIDAY" else pattern["times"]
-                        if not prior:
-                            action = "Add"
-                        elif prior[0]["kind"] != "WORK":
-                            action = "Protected"
-                        elif kind_day == prior[0]["kind"] and times == prior[0]["times"]:
-                            action = "Existing"
-                        else:
-                            action = "Retained — review"
-                        shifts.append(dict(date=day.isoformat(), kind=kind_day, times=times, action=action))
+                    prior = by_date[day.isoformat()]
+                    if len(prior) > 1:
+                        raise ValueError(f"Duplicate existing shifts on {day}; correct the schedule first.")
+                    saved = prior[0] if prior else None
+                    selected = day.weekday() in pattern["days"]
+                    kind_day = "HOLIDAY" if day in holiday_dates else "WORK"
+                    times = {key: None for key in TIME_FIELDS} if kind_day == "HOLIDAY" else pattern["times"]
+                    if saved and saved["kind"] != "WORK":
+                        action = "Protected"
+                    elif not selected:
+                        if not saved:
+                            day += timedelta(days=1)
+                            continue
+                        action = "Remove"
+                        kind_day, times = "OFF", {key: None for key in TIME_FIELDS}
+                    elif not saved:
+                        action = "Add"
+                    elif kind_day == saved["kind"] and times == saved["times"]:
+                        action = "Existing"
+                    else:
+                        action = "Update"
+                    shifts.append(dict(date=day.isoformat(), kind=kind_day, times=times, action=action,
+                                       previous_id=saved["id"] if saved else None))
                     day += timedelta(days=1)
-                if any(s["action"] == "Retained — review" for s in shifts):
-                    warnings.append("Existing work shifts differ from the CSV and were retained.")
+                if any(s["action"] in {"Update", "Remove"} for s in shifts):
+                    warnings.append("Ordinary work shifts will be adjusted to match the CSV work pattern.")
             result.append(dict(kind=kind, number=number, name=name, team=team, level=row["Level"],
                 retired=row["Retired_On"] or None, member_id=old.id if old else None,
                 existing_identity=dict(name=old.name, team=old.team.name,
@@ -238,7 +254,8 @@ def roster_plan(store_id, rows, month, *, lock=False):
                     retired=old.retired_at.isoformat() if kind == "TECH" and old.retired_at else None) if old else None,
                 identity_status=identity_status, previous_level=old_level, set_level=set_level,
                 dpo=dpo, previous_dpo=old_dpo, previous_inputs=history,
-                governed=bool(old and kind == "TECH" and old.id in governed_ids), initialize_dpo=initialize_dpo,
+                governed=bool(old and kind == "TECH" and old.id in governed_ids), dpo_action=dpo_action,
+                target_inputs=target_inputs,
                 pattern=pattern, shifts=shifts, previous_shifts=old_shifts, warnings=warnings))
         except ValueError as exc:
             raise ValueError(f"CSV row {index}: {exc}") from None
@@ -246,9 +263,9 @@ def roster_plan(store_id, rows, month, *, lock=False):
 
 
 def apply_roster_plan(store_id, plan, sha256):
-    """Apply initialization and reviewed current level updates in one caller transaction."""
+    """Apply the reviewed roster, planning DPO and work pattern in one transaction."""
     teams = {team.name: team for team in Team.query.filter_by(store_id=store_id)}
-    counts = dict(people=0, levels=0, dpos=0, shifts=0, protected=0, review=0)
+    counts = dict(people=0, levels=0, dpos=0, shifts=0, updated_shifts=0, removed_shifts=0, protected=0, review=0)
     for row in plan:
         kind = row["kind"]
         if row["member_id"] is None:
@@ -274,24 +291,33 @@ def apply_roster_plan(store_id, plan, sha256):
         if row["set_level"]:
             member.tech_level = row["level"]
             counts["levels"] += 1
-        if row["initialize_dpo"]:
-            inputs = row["dpo"]
-            member.daily_production_objective = inputs["value"]
-            member.dpo_calculation_mode = "manual"
-            member.hist_frh_total = inputs["hours"] if inputs["hours"] is not None else db.null()
-            member.hist_days_in_period = 50 if inputs["hours"] is not None else db.null()
-            member.hist_vacation_days = inputs["days_off"] if inputs["days_off"] is not None else db.null()
-            member.hist_training_days = 0 if inputs["hours"] is not None else db.null()
-            member.expected_lift_percent = 100 if inputs["hours"] is not None else db.null()
+        if row["dpo_action"] in {"Initialize", "Update"}:
+            for key, value in row["target_inputs"].items():
+                setattr(member, key, value)
             counts["dpos"] += 1
         for shift in row["shifts"]:
-            if shift["action"] == "Protected":
+            action = shift["action"]
+            if action == "Protected":
                 counts["protected"] += 1
-            if shift["action"] != "Add":
+                continue
+            if action == "Remove":
+                db.session.delete(db.session.get(ScheduleEntry, shift["previous_id"]))
+                counts["removed_shifts"] += 1
+                continue
+            if action not in {"Add", "Update"}:
                 continue
             values = {k: time.fromisoformat(v) if v else None for k, v in shift["times"].items()}
-            db.session.add(ScheduleEntry(team_member=member, date=date.fromisoformat(shift["date"]),
-                schedule_type=shift["kind"], notes=f"Initial roster CSV {sha256[:16]}", **values))
-            counts["shifts"] += 1
+            tag = f"Initial roster CSV {sha256[:16]}"
+            if action == "Add":
+                db.session.add(ScheduleEntry(team_member=member, date=date.fromisoformat(shift["date"]),
+                    schedule_type=shift["kind"], notes=tag, **values))
+                counts["shifts"] += 1
+            else:
+                entry = db.session.get(ScheduleEntry, shift["previous_id"])
+                entry.schedule_type = shift["kind"]
+                for key, value in values.items():
+                    setattr(entry, key, value)
+                entry.notes = "\n".join(filter(None, (entry.notes, tag)))
+                counts["updated_shifts"] += 1
         counts["review"] += bool(row["warnings"])
     return counts
