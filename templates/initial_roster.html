@@ -19,7 +19,7 @@
         <a class="btn btn-outline-primary btn-sm" href="{{ url_for('onboarding.bulk_roster_setup', month=month_key, download='template') }}">
             <i class="fa-solid fa-download" aria-hidden="true"></i> Download roster CSV template
         </a>
-        <p class="small text-muted mt-2 mb-0">Existing roster data is prefilled when available. For a new store enter one row per Tech or ASM. Use DMS numbers as text, semicolon-separated work days (Mon;Tue;Wed) and HH:MM times. DPO is optional when ten-week FRH and days off are completed. Check any prefilled work patterns before using them.</p>
+        <p class="small text-muted mt-2 mb-0">Existing roster data is prefilled when available. For a new store enter one row per Tech or ASM. Use DMS numbers as text, semicolon-separated work days (Mon;Tue;Wed) and 24-hour times (7:00 or 07:00). DPO is optional when ten-week FRH and days off are completed. Check any prefilled work patterns before using them.</p>
         <hr>
         <form method="post" enctype="multipart/form-data" action="{{ url_for('onboarding.bulk_roster_setup', month=month_key) }}">
             {{ form.hidden_tag() }}

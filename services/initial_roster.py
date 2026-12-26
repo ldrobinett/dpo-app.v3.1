@@ -14,6 +14,7 @@ from sqlalchemy import inspect
 from extensions import db
 from models import ASM, ManagedStore, ScheduleEntry, Team, TeamMember
 from services.store_setup import month_bounds, operating_today
+from services.setup_csv import clock
 
 REQUIRED = ("Type", "Name", "Number", "Team", "Level", "10_Wk_FRH", "10_Wk_Days_Off",
             "Work_Days", "Start_Time", "End_Time", "Lunch_Start", "Lunch_End")
@@ -85,11 +86,9 @@ def _pattern(row):
     if not all(day in WEEKDAYS for day in days) or len(set(days)) != len(days):
         raise ValueError("Use unique Mon;Tue;Wed;Thu;Fri;Sat;Sun day abbreviations.")
     try:
-        if any(len(value) != 5 for value in parts[1:] if value):
-            raise ValueError
-        begin, finish, lunch_start, lunch_end = [time.fromisoformat(v) if v else None for v in parts[1:]]
+        begin, finish, lunch_start, lunch_end = [clock(v, optional=True) for v in parts[1:]]
     except ValueError:
-        raise ValueError("Use 24-hour HH:MM shift and lunch times.") from None
+        raise ValueError("Use 24-hour H:MM or HH:MM shift and lunch times.") from None
     if begin >= finish or (lunch_start and not begin <= lunch_start < lunch_end <= finish):
         raise ValueError("Check shift and lunch time order.")
     return {"days": sorted(WEEKDAYS.index(d) for d in days),

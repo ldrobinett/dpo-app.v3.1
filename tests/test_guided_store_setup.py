@@ -437,3 +437,25 @@ def test_one_off_dpo_edit_returns_to_dpo_review(app):
     assert response.status_code == 302 and "review-dpo" in response.location
     with app.app_context():
         assert db.session.get(TeamMember, 1).daily_production_objective == 9.5
+
+
+def test_excel_unpadded_times_are_accepted_in_both_csv_imports(app):
+    from services.setup_csv import clock
+    assert clock("7:00") == clock("07:00") == time(7)
+    assert clock("9:30") == time(9, 30)
+    for value in ("7:0", "7:000", "24:00", "7:60", "7:00 AM", "07:00:00"):
+        with pytest.raises(ValueError):
+            clock(value)
+    c = signed_in(app)
+    selected = upcoming_month()
+    review = initial_preview(c, INITIAL_HEADER +
+        "Tech,New Tech,009,Team 1,A,,,mon;tue;fri;sat,7:00,16:00,12:00,13:00,,9.1\n", selected)
+    assert b'name="preview_id"' in review.data
+    assert initial_apply(c, review, selected).status_code == 302
+    with app.app_context():
+        member = TeamMember.query.filter_by(tech_number="009").one()
+        work = ScheduleEntry.query.filter_by(team_member_id=member.id, schedule_type="WORK").all()
+        assert work and all(row.start_time == time(7) for row in work)
+    day = future_day()
+    preview = upload(c, "schedule", SCHEDULE + f"001,{day},7:00,16:00,12:00,13:00\n", day)
+    assert b'name="preview_id"' in preview.data

@@ -2,6 +2,7 @@
 import csv
 import io
 import math
+import re
 from collections import defaultdict
 from datetime import date, time
 
@@ -77,9 +78,10 @@ def dpo_plan(store_id, rows, effective_from, month):
 def clock(value, optional=False):
     if not value and optional:
         return None
-    if len(value) != 5:
-        raise ValueError("Use HH:MM time values.")
-    return time.fromisoformat(value)
+    # Excel exports ordinary times such as 7:00 without a leading zero.
+    if not re.fullmatch(r"[0-9]{1,2}:[0-9]{2}", value):
+        raise ValueError("Use 24-hour H:MM or HH:MM time values.")
+    return time.fromisoformat(value.zfill(5))
 
 
 def schedule_plan(store_id, rows, month, *, lock=False):
@@ -107,7 +109,7 @@ def schedule_plan(store_id, rows, month, *, lock=False):
             lunch_start = clock(row["lunch_start"], True)
             lunch_end = clock(row["lunch_end"], True)
         except ValueError as exc:
-            raise ValueError(f"Row {i}: invalid date or time; use YYYY-MM-DD and HH:MM.") from exc
+            raise ValueError(f"Row {i}: invalid date or time; use YYYY-MM-DD and H:MM or HH:MM.") from exc
         if not start <= day <= end or day < operating_today():
             raise ValueError(f"Row {i}: date must be today or later within the selected month.")
         if begin >= finish or bool(lunch_start) != bool(lunch_end) or (
