@@ -91,7 +91,7 @@
         <div role="group" aria-labelledby="workspace-admin">
         <p class="workspace-section" id="workspace-admin">Admin</p>
         {% if can('onboarding.manage') %}
-        {{ item('onboarding.store_setup', 'Store Setup Checklist', 'fa-list-check') }}
+        {{ item('onboarding.store_setup', 'Store Setup', 'fa-list-check') }}
         {% endif %}
             {% if can('onboarding.manage') or can('users.manage') %}
             <div class="workspace-submenu" role="group" aria-labelledby="workspace-store-access">

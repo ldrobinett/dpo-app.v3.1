@@ -210,3 +210,14 @@
     .workspace-menu { max-height: 65vh; }
     .workspace-content { margin-inline-start: 0; }
 }
+
+.setup-checklist { overflow: hidden; }
+.setup-step { display: flex; gap: 15px; padding: 18px; border-bottom: 1px solid #e4e9f0; scroll-margin-top: 18px; }
+.setup-step:last-child { border-bottom: 0; }
+.setup-step-next { background: #eef5ff; box-shadow: inset 3px 0 #2563eb; }
+.setup-step-number { display: grid; place-items: center; font-size: .85rem; width: 31px; height: 31px; border-radius: 50%; background: #e8edf4; color: #344861; font-weight: 700; flex: none; }
+.setup-step[data-status="complete"] .setup-step-number { background: #dcfce7; color: #166534; }
+.setup-step-content { flex: 1; min-width: 0; }
+.setup-status { font-size: .78rem; font-weight: 600; white-space: nowrap; }
+.setup-nav { border-bottom: 1px solid #dde4ed; margin-bottom: 16px; padding-bottom: 12px; }
+.setup-nav a { font-size: .85rem; }

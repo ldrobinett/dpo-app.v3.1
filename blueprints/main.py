@@ -1,6 +1,6 @@
 import sqlite3
 
-from flask import Blueprint, current_app, render_template, redirect, url_for, request, flash
+from flask import Blueprint, abort, current_app, render_template, redirect, url_for, request, flash
 from flask_login import login_required, current_user
 from extensions import db
 from forms import DailyMetricsForm
@@ -950,6 +950,16 @@ def home():
 def input_metrics():
     today = datetime.now(pytz.timezone("America/Los_Angeles")).date()
     metrics_date = get_last_workday(today)
+    if request.args.get("setup") == "1":
+        from services.store_setup import parse_month
+        if current_user.is_operator or not has_capability("onboarding.manage") or not has_capability("manage.view"):
+            abort(403)
+        try:
+            selected_month = parse_month(request.args.get("month"))
+        except ValueError as exc:
+            abort(400, str(exc))
+        if selected_month != metrics_date.replace(day=1):
+            abort(409, "The reporting date is outside this setup month. Return to Store Setup.")
     metrics = DailyMetrics.query.filter_by(
         store_id=current_user.store_id,
         date=metrics_date,
@@ -976,6 +986,8 @@ def input_metrics():
             metrics.total_gross = total_gross
             db.session.commit()
             flash(f"MTD metrics saved through {metrics_date:%b %d, %Y}.", "success")
+            if request.args.get("setup") == "1" and request.form.get("continue") == "yes":
+                return redirect(url_for("onboarding.store_setup", month=request.args.get("month"), _anchor="review"))
             return redirect(url_for("main.home"))
 
     return render_template(

@@ -7,34 +7,37 @@ import calendar
 from flask import Blueprint, abort, render_template, url_for, flash, redirect, request, make_response
 from flask_login import login_required, current_user
 from extensions import db, bcrypt
-from models import OnboardingTicket, User, FinancialInputs, StoreForecastInputs, Team, TeamMember, ASM, ScheduleEntry, Role, Capability, ManagedStore, WorkLog, RepairOrder
+from models import OnboardingTicket, User, FinancialInputs, StoreForecastInputs, Team, TeamMember, ASM, ScheduleEntry, Role, Capability, ManagedStore
 from forms import OnboardingForm, StoreSettingsForm, BulkTeamUploadForm
 from utils.permissions import require_capability
 
+from services.store_setup import setup_steps, parse_month, operating_today, step_url
+from blueprints.setup_imports import register_setup_imports
+
 onboarding_bp = Blueprint('onboarding', __name__)
+register_setup_imports(onboarding_bp)
 
 
 @onboarding_bp.get("/manage/store-setup")
 @login_required
 @require_capability("onboarding.manage")
 def store_setup():
+    if current_user.is_operator:
+        abort(403)
     store = db.session.get(ManagedStore, current_user.store_id)
     if store is None:
         abort(403)
-    technicians = TeamMember.query.join(Team).filter(Team.store_id == store.id)
-    roster = technicians.with_entities(TeamMember.id).subquery()
-    active = technicians.filter(db.or_(TeamMember.retired_at.is_(None), TeamMember.retired_at > datetime.now())).count()
-    counts = dict(
-        teams=Team.query.filter_by(store_id=store.id).count(),
-        active=active, historical=technicians.count() - active,
-        advisors=ASM.query.filter_by(store_id=store.id).count(),
-        shifts=ScheduleEntry.query.join(roster, roster.c.id == ScheduleEntry.team_member_id)
-        .filter(ScheduleEntry.schedule_type == "WORK").count(),
-        orders=RepairOrder.query.filter_by(store_id=store.id).count(),
-        bookings=WorkLog.query.join(roster, roster.c.id == WorkLog.team_member_id).count(),
-    )
-    return render_template("store_setup.html", title="Store Setup", store=store, counts=counts,
-                           shared_inputs=db.session.get(StoreForecastInputs, store.id) is not None)
+    try:
+        month = parse_month(request.args.get("month"))
+    except ValueError as exc:
+        abort(400, str(exc))
+    steps = setup_steps(store, month)
+    from blueprints.main import get_last_workday
+    return render_template("store_setup.html", title="Store Setup", store=store,
+                           steps=steps, month=month, month_key=month.strftime("%Y-%m"),
+                           current_month=month == operating_today().replace(day=1),
+                           metrics_month=month == get_last_workday(operating_today()).replace(day=1),
+                           completed=sum(step["status"] == "complete" for step in steps))
 
 # ==========================================
 # 1. ADMIN & SETUP ROUTES
@@ -261,7 +264,9 @@ def review_setup():
         db.session.commit()
 
         flash('Store settings updated successfully.', 'success')
-        return redirect(url_for('onboarding.review_setup'))
+        if request.args.get("setup") == "1" and request.form.get("continue") == "yes":
+            return redirect(step_url("people", request.args.get("month")))
+        return redirect(url_for('onboarding.review_setup', setup=request.args.get("setup"), month=request.args.get("month")))
 
     return render_template(
         'store_settings.html',
@@ -309,7 +314,7 @@ def team_upload():
 
     if form.validate_on_submit():
         f = form.csv_file.data
-        if form.roster_only.data:
+        if request.args.get("setup") == "1" or form.roster_only.data:
             try:
                 imported = import_roster(current_user.store_id, f.stream.read(2_000_001))
             except (ValueError, UnicodeError, csv.Error) as error:
@@ -318,6 +323,8 @@ def team_upload():
             else:
                 db.session.commit()
                 flash(f"Added {imported} roster entries. Existing entries were skipped.", "success")
+                if request.args.get("setup") == "1":
+                    return redirect(step_url("dpo", request.args.get("month")))
                 return redirect(url_for(".store_setup"))
             return render_template('onboarding_team_upload.html', form=form, title='Bulk Team Upload')
         if not form.default_start_time.data or not form.default_end_time.data:

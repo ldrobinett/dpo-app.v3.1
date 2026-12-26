@@ -2,7 +2,7 @@
 
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-4">
-    <h2>Financial Dashboard</h2>
+    <h2>{{ "Monthly Forecast" if request.args.get("setup") == "1" else "Financial Dashboard" }}</h2>
 </div>
 
 <div class="card bg-light border-primary my-4">
@@ -28,10 +28,10 @@
 </div>
 <ul class="nav nav-tabs" id="dashboardTabs" role="tablist">
     <li class="nav-item" role="presentation">
-        <button class="nav-link active" id="kpi-tab" data-bs-toggle="tab" data-bs-target="#kpi-content" type="button" role="tab" aria-controls="kpi-content" aria-selected="true">Financial KPIs</button>
+        <button class="nav-link{% if request.args.get("setup") != "1" %} active{% endif %}" id="kpi-tab" data-bs-toggle="tab" data-bs-target="#kpi-content" type="button" role="tab" aria-controls="kpi-content" aria-selected="{{ 'false' if request.args.get('setup') == '1' else 'true' }}">Financial KPIs</button>
     </li>
     <li class="nav-item" role="presentation">
-        <button class="nav-link" id="inputs-tab" data-bs-toggle="tab" data-bs-target="#inputs-content" type="button" role="tab" aria-controls="inputs-content" aria-selected="false">Forecasting Inputs</button>
+        <button class="nav-link{% if request.args.get("setup") == "1" %} active{% endif %}" id="inputs-tab" data-bs-toggle="tab" data-bs-target="#inputs-content" type="button" role="tab" aria-controls="inputs-content" aria-selected="{{ 'true' if request.args.get('setup') == '1' else 'false' }}">Forecasting Inputs</button>
     </li>
     <li class="nav-item" role="presentation">
         <button class="nav-link" id="mtd-tab" data-bs-toggle="tab" data-bs-target="#mtd-content" type="button" role="tab" aria-controls="mtd-content" aria-selected="false">MTD Performance</button>
@@ -40,7 +40,7 @@
 
 <div class="tab-content" id="dashboardTabContent">
     
-    <div class="tab-pane fade show active" id="kpi-content" role="tabpanel" aria-labelledby="kpi-tab">
+    <div class="tab-pane fade{% if request.args.get("setup") != "1" %} show active{% endif %}" id="kpi-content" role="tabpanel" aria-labelledby="kpi-tab">
         <div class="row g-4 mt-3">
             <div class="col-md-4">
                 <div class="card h-100">
@@ -84,7 +84,7 @@
         </div>
     </div>
 
-    <div class="tab-pane fade" id="inputs-content" role="tabpanel" aria-labelledby="inputs-tab">
+    <div class="tab-pane fade{% if request.args.get("setup") == "1" %} show active{% endif %}" id="inputs-content" role="tabpanel" aria-labelledby="inputs-tab">
         <div class="card mt-3">
             <div class="card-header">
                 Update Financial Inputs & Adjustments
@@ -121,7 +121,7 @@
                 </details>
                 {% endfor %}
                 {% endif %}
-                <form method="POST" action="{{ url_for('finance.dashboard') }}">
+                <form method="POST" action="{{ url_for('finance.dashboard', setup=request.args.get('setup'), month=request.args.get('month')) }}">
                     {{ financial_form.hidden_tag() }}
                     <input type="hidden" name="input_version" value="{{ input_version }}">
                     {% for field, errors in financial_form.errors.items() %}
@@ -186,6 +186,7 @@
 
                     <div class="form-group mt-4">
                         <button type="submit" class="btn btn-primary">Save Financial Inputs</button>
+                        {% if request.args.get("setup") == "1" %}<button type="submit" name="continue" value="yes" class="btn btn-outline-primary">Save &amp; Continue</button>{% endif %}
                     </div>
                 </form>
             </div>

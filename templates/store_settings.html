@@ -152,6 +152,7 @@ Other setup fields can still be changed here.</div>
 
                         <div class="d-grid gap-2 mt-5">
                             {{ form.submit(class="btn btn-success btn-lg shadow-sm") }}
+                            {% if request.args.get("setup") == "1" %}<button class="btn btn-outline-primary" name="continue" value="yes">Save &amp; Continue</button>{% endif %}
                             <a href="{{ url_for('finance.dashboard') }}" class="btn btn-outline-secondary">Back to Dashboard</a>
                         </div>
                     </form>

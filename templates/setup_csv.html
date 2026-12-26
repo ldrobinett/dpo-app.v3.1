@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="workspace-page-header">
+    <div>
+        <h1>{{ title }}</h1>
+        <p class="workspace-page-date mb-0">{{ store.name }} · {{ month.strftime('%B %Y') }}</p>
+    </div>
+</header>
+{% if kind == 'dpo' %}
+<div class="alert alert-info">Import one proposed DPO per active technician, with a reason and a prospective effective date. This prepares a reviewed proposal for the canonical DPO authority gate. It does not change legacy planning values or authorize a DPO.</div>
+{% else %}
+<div class="alert alert-info">Import dated ordinary work shifts within the selected month, today or later. Only listed shifts are changed. Existing PTO, training, holidays and other exceptions remain protected; omitted shifts are not removed.</div>
+{% endif %}
+<div class="card mb-3">
+    <div class="card-body">
+        <h2 class="h6">Download and fill in the CSV template</h2>
+        <p class="small text-muted">The template contains the store's active technician numbers{% if kind == 'schedule' %} and any existing prospective work shifts. Repeat a technician number on additional rows for each work date{% else %} and current planning values{% endif %}. Keep the column titles unchanged and preserve leading zeros in technician numbers.</p>
+        <a class="btn btn-outline-primary btn-sm" href="{{ url_for(endpoint, month=month_key, download='template') }}"><i class="fa-solid fa-download" aria-hidden="true"></i> Download CSV template</a>
+        <hr>
+        <form method="post" enctype="multipart/form-data" action="{{ url_for(endpoint, month=month_key) }}">
+            {{ form.hidden_tag() }}
+            <div class="row g-3 align-items-end">
+                {% if kind == 'dpo' %}
+                <div class="col-sm-4"><label for="effective_from" class="form-label">Proposed effective date</label>
+                <input class="form-control" id="effective_from" type="date" name="effective_from" value="{{ review.effective if review else default_effective }}" required></div>
+                {% endif %}
+                <div class="col-sm"><label for="csv_file" class="form-label">Completed CSV file</label>
+                <input class="form-control" id="csv_file" type="file" name="csv_file" accept=".csv,text/csv" required></div>
+                <div class="col-auto"><button class="btn btn-primary" name="action" value="preview">Preview CSV</button></div>
+            </div>
+        </form>
+    </div>
+</div>
+{% if review %}
+<div class="card">
+    <div class="card-body">
+        <h2 class="h5">Review {{ review.plan|length }} records</h2>
+        <p class="small text-muted">Nothing has been applied. Confirm the records and any protected exceptions before continuing.</p>
+        <div class="table-responsive" style="max-height: 480px; overflow-y: auto">
+        <table class="table table-sm align-middle">
+            <thead class="table-light" style="position: sticky; top: 0">
+                <tr><th>Technician</th>{% if kind == 'dpo' %}<th>Current planning DPO</th><th>Proposed DPO</th><th>Reason</th>{% else %}<th>Date</th><th>Existing shift</th><th>Proposed shift</th><th>Result</th>{% endif %}</tr>
+            </thead>
+            <tbody>
+                {% for item in review.plan %}
+                <tr>
+                    <td>{{ item.name }} (#{{ item.tech_number }})</td>
+                    {% if kind == 'dpo' %}
+                    <td>{{ item.current if item.current is not none else 'Not set' }}</td><td>{{ item.proposed_dpo }}</td><td>{{ item.reason }}</td>
+                    {% else %}
+                    <td>{{ item.date }}</td>
+                    <td>{% if item.previous %}{{ item.previous_type }}: {{ (item.previous.start_time or '—')[:5] }}–{{ (item.previous.end_time or '—')[:5] }}{% else %}—{% endif %}</td>
+                    <td>{{ item.times.start_time[:5] }}–{{ item.times.end_time[:5] }}{% if item.times.lunch_start %}<br><small>Lunch {{ item.times.lunch_start[:5] }}–{{ item.times.lunch_end[:5] }}</small>{% endif %}</td>
+                    <td><strong class="{% if item.action == 'Protected' %}text-warning-emphasis{% elif item.action in ['Add', 'Update'] %}text-success{% endif %}">{{ item.action }}</strong></td>
+                    {% endif %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        </div>
+        <form method="post" action="{{ url_for(endpoint, month=month_key) }}" class="mt-3">
+            {{ form.hidden_tag() }}
+            <input type="hidden" name="action" value="apply">
+            <input type="hidden" name="preview_id" value="{{ identifier }}">
+            <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="confirm" name="confirm" value="yes" required>
+            <label class="form-check-label" for="confirm">I reviewed these records{% if kind == 'schedule' %} and approve the listed schedule changes{% else %}; I understand this proposal still requires DPO authorization{% endif %}.</label></div>
+            {% if kind == 'dpo' %}
+            <button class="btn btn-primary">Save reviewed proposal (JSON)</button>
+            {% else %}
+            <button class="btn btn-primary">Apply reviewed schedules</button>
+            <button class="btn btn-outline-primary" name="continue" value="yes">Save &amp; Continue</button>
+            {% endif %}
+        </form>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

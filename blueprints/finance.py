@@ -110,6 +110,17 @@ def apply_financial_adjustments(forecast_data, user_inputs):
 @login_required
 @require_capability("finance.view")
 def dashboard():
+    guided = request.args.get("setup") == "1"
+    if guided:
+        from services.store_setup import operating_today, parse_month, step_url
+        if not has_capability("onboarding.manage") or current_user.is_operator:
+            abort(403)
+        try:
+            selected_month = parse_month(request.args.get("month"))
+        except ValueError as exc:
+            abort(400, str(exc))
+        if selected_month != operating_today().replace(day=1):
+            abort(409, "The guided forecast is for the current operating month. Return to Store Setup.")
     default_forecast = {
     'labor_gross': Decimal('0.00'), 'parts_gross': Decimal('0.00'),
     'other_gross': Decimal('0.00'), 'total_gross': Decimal('0.00'),
@@ -183,7 +194,7 @@ def dashboard():
     # --- GET Request & Calculations ---
 
     # Timeframes
-    today = date.today()
+    today = operating_today() if guided else date.today()
     start_of_month = today.replace(day=1)
     _, days_in_month = calendar.monthrange(today.year, today.month)
     end_of_month = today.replace(day=days_in_month)
@@ -300,7 +311,9 @@ def dashboard():
 
         db.session.commit()
         flash('Shared store inputs and monthly forecast saved successfully!', 'success')
-        return redirect(url_for('finance.dashboard'))
+        if request.args.get("setup") == "1" and request.form.get("continue") == "yes":
+            return redirect(step_url("route", request.args.get("month")))
+        return redirect(url_for('finance.dashboard', setup=request.args.get("setup"), month=request.args.get("month")))
 
     # --- MTD Member Data (Includes Avg Hrs/RO) ---
     all_members = TeamMember.query.join(Team).filter(Team.store_id == store_id).all()
