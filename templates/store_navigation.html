@@ -98,7 +98,7 @@
                 <p class="workspace-section" id="workspace-store-access">Store &amp; Access</p>
                 {% if can('onboarding.manage') %}
                 {{ item('onboarding.review_setup', 'Store Settings') }}
-                {{ item('onboarding.team_upload', 'Bulk Team Upload') }}
+                {% if can('teams.manage') and can('schedule.manage') %}{{ item('onboarding.bulk_roster_setup', 'Initial Roster CSV') }}{% endif %}
                 {% endif %}
                 {% if can('users.manage') %}{{ item('users.list_users', 'User Management') }}{% endif %}
             </div>

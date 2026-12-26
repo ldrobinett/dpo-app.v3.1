@@ -86,6 +86,8 @@ def create_app():
             return {}
         step_id = next((key for key, endpoints in STEP_ENDPOINTS.items()
                         if request.endpoint in endpoints), None)
+        if request.endpoint == "teams.edit_team_member" and request.args.get("setup_step") == "dpo":
+            step_id = "dpo"
         if request.endpoint == "onboarding.store_setup" or step_id:
             month_arg = request.args.get("month")
             if month_arg or request.endpoint == "onboarding.store_setup":

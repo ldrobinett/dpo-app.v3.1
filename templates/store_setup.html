@@ -50,22 +50,19 @@
             <p class="small text-muted mb-2">{{ step.detail }}</p>
             <div class="d-flex flex-wrap gap-2">
             {% if step.key == 'store' %}
-                {{ link('onboarding.review_setup', 'Store Settings', 'onboarding.manage', next, {'setup': 1, 'month': month_key}) }}
+                {% if can('teams.manage') and can('schedule.manage') %}
+                    {{ link('onboarding.bulk_roster_setup', 'Initial Roster CSV', 'onboarding.manage', next, {'month': month_key}) }}
+                {% endif %}
+                {{ link('onboarding.review_setup', 'Store Settings', 'onboarding.manage', false, {'setup': 1, 'month': month_key}) }}
                 {{ link('users.list_users', 'User Management', 'users.manage') }}
             {% elif step.key == 'people' %}
-                {{ link('onboarding.team_upload', 'Bulk Roster CSV', 'onboarding.manage', next, {'setup': 1, 'month': month_key}) }}
+                {{ link('onboarding.review_people', 'Review Teams & People', 'teams.manage', next, {'month': month_key}) }}
                 {{ link('teams.teams', 'Teams', 'teams.manage') }}
-                {{ link('teams.team_members', 'Technicians', 'teams.manage') }}
-                {{ link('teams.view_asms', 'Service Advisors', 'teams.manage') }}
             {% elif step.key == 'dpo' %}
-                {{ link('onboarding.bulk_dpo', 'Bulk DPO CSV', 'teams.manage', next, {'month': month_key}) }}
-                {{ link('teams.team_members', 'Review individual planning values', 'teams.manage') }}
+                {{ link('onboarding.review_dpo', 'Review Technician DPOs', 'teams.manage', next, {'month': month_key}) }}
             {% elif step.key == 'schedule' %}
-                {{ link('onboarding.bulk_schedule', 'Bulk Schedule CSV', 'schedule.manage', next, {'month': month_key}) }}
-                {{ link('schedule.generate_schedule', 'Recurring schedules', 'schedule.manage') }}
-                {{ link('schedule.team_schedules', 'Standard schedules', 'schedule.manage') }}
-                {{ link('schedule.schedules', 'PTO / Training', 'schedule.manage') }}
-                {{ link('schedule.schedule_calendar', 'Calendar', 'schedule.manage') }}
+                {{ link('onboarding.review_schedule', 'Review Monthly Schedules', 'schedule.manage', next, {'month': month_key}) }}
+                {{ link('schedule.schedule_calendar', 'Calendar', 'schedule.manage', false, {'view': 'month', 'date': month.isoformat()}) }}
             {% elif step.key == 'forecast' %}
                 {% if current_month %}{{ link('finance.dashboard', 'Set Monthly Forecast', 'finance.view', next, {'setup': 1, 'month': month_key}) }}
                 {% else %}<span class="small text-muted">Forecast editing currently supports the current month only.</span>{% endif %}

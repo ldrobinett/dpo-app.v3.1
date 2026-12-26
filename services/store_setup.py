@@ -16,12 +16,13 @@ from models import (ASM, DailyMetrics, FinancialForecast, FinancialInputs,
                     RepairOrder, ScheduleEntry, StoreForecastInputs, Team,
                     TeamMember, User, WorkLog)
 from services.forecast_inputs import FIELDS
+from services.setup_review import last_receipt, evidence_fingerprint, is_reviewed
 
 STEPS = (
-    ("store", "Store Information", "onboarding.review_setup", "onboarding.manage"),
-    ("people", "Team Setup", "onboarding.team_upload", "onboarding.manage"),
-    ("dpo", "Daily Production Objectives", "onboarding.bulk_dpo", "teams.manage"),
-    ("schedule", "Technician Schedules", "onboarding.bulk_schedule", "schedule.manage"),
+    ("store", "Store Information & Initial CSV", "onboarding.bulk_roster_setup", "onboarding.manage"),
+    ("people", "Team Setup Review", "onboarding.review_people", "teams.manage"),
+    ("dpo", "Daily Production Objectives Review", "onboarding.review_dpo", "teams.manage"),
+    ("schedule", "Technician Schedules Review", "onboarding.review_schedule", "schedule.manage"),
     ("forecast", "Monthly Forecast", "finance.dashboard", "finance.view"),
     ("route", "Route Sheet", "routesheet.cdk_audit_upload", "routesheet.edit"),
     ("hours", "Technician Hours", "reconciliation.reconcile_logs", "worklog.manage"),
@@ -29,12 +30,12 @@ STEPS = (
     ("review", "Setup Review", "onboarding.store_setup", "onboarding.manage"),
 )
 STEP_ENDPOINTS = {
-    "store": {"onboarding.review_setup", "users.list_users", "users.create_user", "users.edit_user"},
-    "people": {"onboarding.team_upload", "teams.teams", "teams.team_members", "teams.view_asms",
+    "store": {"onboarding.bulk_roster_setup", "onboarding.team_upload", "onboarding.review_setup", "users.list_users", "users.create_user", "users.edit_user"},
+    "people": {"onboarding.review_people", "teams.teams", "teams.team_members", "teams.view_asms",
                "teams.new_team", "teams.edit_team", "teams.new_team_member", "teams.edit_team_member",
                "teams.create_asm", "teams.edit_asm"},
-    "dpo": {"onboarding.bulk_dpo"},
-    "schedule": {"onboarding.bulk_schedule", "schedule.generate_schedule", "schedule.team_schedules",
+    "dpo": {"onboarding.review_dpo", "onboarding.bulk_dpo"},
+    "schedule": {"onboarding.review_schedule", "onboarding.bulk_schedule", "schedule.generate_schedule", "schedule.team_schedules",
                  "schedule.schedules", "schedule.schedule_calendar", "schedule.new_schedule_entry",
                  "schedule.edit_schedule_entry", "schedule.create_edit_schedule_entry_combined",
                  "schedule.new_team_schedule", "schedule.edit_team_schedule"},
@@ -157,6 +158,10 @@ def setup_steps(store, month):
     roster_ok = bool(team_count and roster_numbers_valid(members, "tech_number") and
                      roster_numbers_valid(advisors, "asm_number"))
     authorized = governed_coverage(store.id, members, start, end)
+    planned = sum(finite(value) and value > 0 for member in members for value in
+                  [member.calculated_dpo if member.dpo_calculation_mode == "calculated"
+                   else member.daily_production_objective])
+    planning_ok = bool(members and planned == len(members))
     shifts = ScheduleEntry.query.join(TeamMember).join(Team).filter(
         Team.store_id == store.id, ScheduleEntry.date.between(start, end)).all()
     active_shifts = [s for s in shifts if s.team_member_id in member_ids]
@@ -203,21 +208,36 @@ def setup_steps(store, month):
         from blueprints.main import get_last_workday
         metrics_ok = metrics_ok and metrics.date == get_last_workday(today)
     checks = [
-        (bool(store.name.strip() and store.is_active and owner_count and info_ok), bool(owner_count),
-         "Store access and shop bay counts recorded." if info_ok else "Confirm store access and enter shop bay counts."),
+        (bool(store.name.strip() and store.is_active and owner_count and info_ok and roster_ok), bool(owner_count or members),
+         ("Store access and bay counts on file. " if info_ok else "Confirm store access and bay counts. ") +
+         ("Roster identities are populated. Review imported DPO and schedules below." if roster_ok else "Load the initial roster CSV.")),
         (roster_ok, bool(team_count or members or advisors), f"{team_count} teams · {len(members)} active technicians · {len(advisors)} advisors. Unique DMS numbers required."),
-        (bool(members and authorized == len(members)), bool(members), f"{authorized} of {len(members)} technicians have verified effective-dated DPO coverage for the entire month. Legacy values and CSV drafts are not authorization."),
+        (planning_ok, bool(members), f"{planned} of {len(members)} technicians have positive planning DPOs. "
+         f"V5 authority separately: {authorized} of {len(members)} verified for this month."),
         (schedule_ok, bool(shifts), f"{work_shifts} active technician work shifts · {len(covered)} of {len(members)} technicians have valid entries. Confirm the pattern and exceptions."),
         (forecast_ok and schedule_ok, bool(shared or forecast), "Saved planning forecast and shared inputs on file." if forecast_ok else "Save or refresh the monthly forecast after schedules are loaded."),
         (route_ok, bool(route_audit or audited_orders), f"{audited_orders} CDK-audited ROs in the selected month."),
         (hours_ok, bool(bookings or hour_audit), f"{bookings} Work Log entries · {cdk_bookings} with CDK import provenance in the selected month."),
         (metrics_ok, bool(metrics), f"Latest metrics: {metrics.date:%b %d, %Y}." if metrics else "No MTD metrics saved for this period."),
     ]
+    inputs = dict(people=roster_ok, dpo=planning_ok, schedule=schedule_ok)
+    fingerprints = {}
+    receipt = last_receipt(store.id, month.strftime("%Y-%m"))
+    if receipt:
+        for index, kind in enumerate(("people", "dpo", "schedule"), 1):
+            fingerprint = evidence_fingerprint(receipt, kind, members, advisors, active_shifts)
+            fingerprints[kind] = fingerprint
+            ready, partial, detail = checks[index]
+            confirmed = ready and is_reviewed(store.id, month.strftime("%Y-%m"), kind, fingerprint)
+            if ready and not confirmed:
+                detail += " Ready for manager validation."
+            checks[index] = (confirmed, partial or ready, detail)
     complete = all(check[0] for check in checks)
     checks.append((complete, any(check[0] for check in checks),
-                   "All setup checks passed. Review source evidence before using MI." if complete else "Resolve the remaining setup checks. This is not a True Potential validation."))
+                   "All operating setup checks passed. V5 DPO authorization and True Potential validation remain separate." if complete else "Resolve remaining operating setup checks. This is not a True Potential validation."))
     return [dict(key=step[0], title=step[1], endpoint=step[2], capability=step[3],
-                 status="complete" if check[0] else "review" if check[1] else "pending", detail=check[2])
+                 status="complete" if check[0] else "review" if check[1] else "pending", detail=check[2],
+                 input_valid=inputs.get(step[0], check[0]), fingerprint=fingerprints.get(step[0]))
             for step, check in zip(STEPS, checks)]
 
 
@@ -230,6 +250,8 @@ def step_url(key, month_key):
     month_key = month.strftime("%Y-%m")
     fallback = url_for("onboarding.store_setup", month=month_key, _anchor=key)
     if not can(step[3]) or key == "review":
+        return fallback
+    if key == "store" and not (can("teams.manage") and can("schedule.manage")):
         return fallback
     if key == "forecast" and month != operating_today().replace(day=1):
         return fallback

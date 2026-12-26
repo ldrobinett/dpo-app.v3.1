@@ -6,11 +6,11 @@
         <div class="col-lg-8">
             <div class="card shadow-lg border-0">
                 <div class="card-header bg-dark text-white text-center py-4">
-                    <h3><i class="fas fa-users-cog me-2"></i>Step 2: Team Bulk Import</h3>
+                    <h3><i class="fas fa-users-cog me-2"></i>Team Bulk Import</h3>
                     <p class="mb-0">Upload your roster to build your teams, ASMs, and Techs instantly.</p>
                 </div>
                 <div class="card-body p-5">
-                    
+
                     <div class="alert alert-info mb-4">
                         <h5 class="alert-heading"><i class="fas fa-download me-2"></i>1. Download Template</h5>
                         <p class="mb-0">Use our pre-formatted CSV file. Do not change the column headers.</p>
@@ -25,7 +25,7 @@
 
                     <form method="POST" enctype="multipart/form-data">
                         {{ form.hidden_tag() }}
-                        
+
                         <h5 class="text-primary mb-3">2. Upload Roster</h5>
                         <div class="mb-4">
                             {{ form.csv_file.label(class="form-label fw-bold") }}
@@ -35,7 +35,7 @@
                             {% endfor %}
                         </div>
 
-                        {% if request.args.get("setup") != "1" %}
+
                         <div class="form-check mb-3">
                             {{ form.roster_only(class="form-check-input") }}
                             {{ form.roster_only.label(class="form-check-label") }}
@@ -62,7 +62,7 @@
                             </div>
                         </div>
 
-                        {% else %}<p class="small text-muted">This step imports roster identities only. DPO and schedules are uploaded separately.</p>{% endif %}
+
                         <div class="d-grid">
                             {{ form.submit(class="btn btn-success btn-lg") }}
                         </div>

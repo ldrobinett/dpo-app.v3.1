@@ -91,13 +91,15 @@ def test_real_checklist_and_navigation(app):
     page = c.get("/manage/store-setup")
     assert page.status_code == 200
     text = page.get_data(as_text=True)
-    assert "2 of 9 steps complete" in text
-    names = ("Store Information", "Team Setup", "Daily Production Objectives", "Technician Schedules",
+    assert "3 of 9 steps complete" in text
+    names = ("Store Information &amp; Initial CSV", "Team Setup Review", "Daily Production Objectives Review", "Technician Schedules Review",
              "Monthly Forecast", "Route Sheet", "Technician Hours", "MTD Metrics", "Setup Review")
     checklist = text[text.index('class="card setup-checklist"'):]
-    assert [checklist.index(name) for name in names] == sorted(checklist.index(name) for name in names)
+    assert re.findall(r'<h2 class="h6 mb-0">([^<]+)</h2>', checklist) == list(names)
     for path in ("/manage/initial_setup", "/onboarding/team_upload", "/team_members", "/teams", "/asms",
-                 "/manage/store-setup/dpo", "/manage/store-setup/schedule", "/generate_schedule",
+                 "/manage/store-setup/dpo", "/manage/store-setup/schedule", "/manage/store-setup/initial-roster",
+                 "/manage/store-setup/review-people", "/manage/store-setup/review-dpo",
+                 "/manage/store-setup/review-schedules", "/generate_schedule",
                  "/dashboard", "/monthly_forecast", "/cdk_audit_upload", "/manage/reconcile", "/input-metrics"):
         r = c.get(path)
         assert r.status_code == 200, path
@@ -199,7 +201,7 @@ def test_month_specific_readiness_does_not_count_other_store_or_month(app):
         db.session.commit()
         steps = {r["key"]: r["status"] for r in setup_steps(store, day)}
         assert steps["schedule"] == steps["route"] == steps["hours"] == steps["metrics"] == "pending"
-        assert steps["dpo"] == "review"
+        assert steps["dpo"] == "complete"  # Planning presence is separate from authority.
 
 
 def test_verified_dpo_coverage_is_scope_and_date_specific(app):
@@ -245,3 +247,193 @@ def test_real_csrf_protects_csv_endpoints(app):
     assert review.status_code == 200
     assert apply(c, "schedule", review, day).status_code == 400
     assert apply(c, "schedule", review, day, csrf_token=csrf).status_code == 302
+
+
+INITIAL_HEADER = "Type,Name,Number,Team,Level,10_Wk_FRH,10_Wk_Days_Off,Work_Days,Start_Time,End_Time,Lunch_Start,Lunch_End,Retired_On,DPO\n"
+
+
+def upcoming_month():
+    now = operating_today()
+    return (now.replace(day=28) + timedelta(days=4)).replace(day=1)
+
+
+def initial_preview(client, contents, select_month=None):
+    m = select_month or upcoming_month()
+    return client.post(f"/manage/store-setup/initial-roster?month={month(m)}",
+       data=dict(action="preview", csv_file=(io.BytesIO(contents.encode()), "roster.csv")))
+
+
+def initial_apply(client, response, select_month=None, **extra):
+    m = select_month or upcoming_month()
+    data = dict(action="apply", preview_id=preview_id(response), confirm="yes")
+    data.update(extra)
+    return client.post(f"/manage/store-setup/initial-roster?month={month(m)}", data=data)
+
+
+def test_single_roster_creates_people_planning_dpo_and_monthly_patterns(app):
+    from services.store_setup import month_bounds
+    c = signed_in(app)
+    selected = upcoming_month()
+    csv_text = INITIAL_HEADER + (
+        "ASM,New Advisor,A02,New Team,,,,Mon;Tue;Wed;Thu;Fri,08:00,17:00,12:00,13:00,,\n"
+        "Tech,New Tech,004,New Team,A,450,2,Mon;Tue;Wed;Thu;Fri,08:00,17:00,12:00,13:00,,\n"
+        "Tech,Direct Target,005,New Team,B,,,Tue;Wed;Thu;Fri;Sat,09:00,18:00,,,,8.75\n"
+        "Tech,Retired Tech,006,New Team,A,,,,,,,,2020-01-01,\n"
+    )
+    review = initial_preview(c, csv_text, selected)
+    assert review.status_code == 200
+    assert b"9.4" in review.data and b"8.75" in review.data
+    with app.app_context():
+        assert TeamMember.query.filter_by(tech_number="004").first() is None
+    assert initial_apply(c, review, selected, confirm="").status_code == 400
+    saved = initial_apply(c, review, selected)
+    assert saved.status_code == 302 and "review-people" in saved.location
+    with app.app_context():
+        first = TeamMember.query.filter_by(tech_number="004").one()
+        second = TeamMember.query.filter_by(tech_number="005").one()
+        retired = TeamMember.query.filter_by(tech_number="006").one()
+        assert first.daily_production_objective == 9.4
+        assert first.hist_frh_total == 450 and first.hist_days_in_period == 50 and first.hist_vacation_days == 2
+        assert second.daily_production_objective == 8.75 and second.hist_frh_total is None
+        assert retired.retired_at and retired.daily_production_objective is None
+        assert first.team.store_id == 1 and ASM.query.filter_by(store_id=1, asm_number="A02").count() == 1
+        shifts = ScheduleEntry.query.filter_by(team_member_id=first.id).all()
+        assert shifts and all(month_bounds(selected)[0] <= s.date <= month_bounds(selected)[1] for s in shifts)
+        assert all(s.date.weekday() < 5 for s in shifts)
+        assert all(s.start_time == time(8) for s in shifts if s.schedule_type == "WORK")
+        assert ScheduleEntry.query.filter_by(team_member_id=retired.id).count() == 0
+        assert TechnicianDPORecord.query.count() == 0
+    for route in ("review-people", "review-dpo", "review-schedules"):
+        page = c.get(f"/manage/store-setup/{route}?month={month(selected)}")
+        assert page.status_code == 200 and b"New Tech" in page.data and b"Initial roster reviewed" in page.data
+    assert b"not a verified V5 DPO" in c.get(f"/manage/store-setup/review-dpo?month={month(selected)}").data
+
+
+def test_initial_import_preserves_existing_values_exceptions_and_is_repeatable(app):
+    c = signed_in(app)
+    selected = upcoming_month()
+    holiday_or_workday = selected
+    csv_text = INITIAL_HEADER + "Tech,One,001,Team 1,,450,0,Mon;Tue;Wed;Thu;Fri;Sat;Sun,08:00,17:00,12:00,13:00,,\n"
+    with app.app_context():
+        db.session.add(ScheduleEntry(team_member_id=1, date=holiday_or_workday, schedule_type="PTO"))
+        db.session.commit()
+    review = initial_preview(c, csv_text, selected)
+    assert b"Existing planning DPO retained" in review.data and b"1 protected" in review.data
+    assert initial_apply(c, review, selected).status_code == 302
+    with app.app_context():
+        assert db.session.get(TeamMember, 1).daily_production_objective == 8
+        assert ScheduleEntry.query.filter_by(team_member_id=1, date=holiday_or_workday).one().schedule_type == "PTO"
+        count = ScheduleEntry.query.count()
+        assert count > 1
+        assert ScheduleEntry.query.filter_by(team_member_id=2).count() == 0
+    review = initial_preview(c, csv_text, selected)
+    assert initial_apply(c, review, selected).status_code == 302
+    with app.app_context():
+        assert ScheduleEntry.query.count() == count
+        assert TeamMember.query.filter_by(tech_number="001").count() == 1
+
+
+def test_initial_legacy_columns_and_missing_inputs_do_not_invent_defaults(app):
+    c = signed_in(app)
+    text = INITIAL_HEADER.replace(",Retired_On,DPO", "") + "Tech,Incomplete,007,Team 1,B,,,,,,,\n"
+    review = initial_preview(c, text)
+    assert review.status_code == 200 and b"No positive planning DPO" in review.data and b"No working pattern" in review.data
+    assert initial_apply(c, review).status_code == 302
+    with app.app_context():
+        row = TeamMember.query.filter_by(tech_number="007").one()
+        assert row.daily_production_objective is None and row.hist_frh_total is None
+        assert not row.schedule_entries
+
+
+@pytest.mark.parametrize("body", [
+    "Tech,New,007,Team 1,A,NaN,0,Mon,08:00,17:00,,,,\n",
+    "Tech,New,007,Team 1,A,450,50,Mon,08:00,17:00,,,,\n",
+    "Tech,New,007,Team 1,A,450,0,Mon,18:00,17:00,,,,\n",
+    "Tech,New,007,Team 1,A,450,0,Monday,08:00,17:00,,,,\n",
+    "Tech,New,007,Team 1,A,450,0,Mon,08:00,17:00,,,,\n" * 2,
+])
+def test_invalid_initial_roster_does_not_preview_or_write(app, body):
+    page = initial_preview(signed_in(app), INITIAL_HEADER + body)
+    assert page.status_code == 200 and b'name="preview_id"' not in page.data
+    with app.app_context():
+        assert TeamMember.query.filter_by(tech_number="007").count() == 0
+
+
+def test_initial_roster_stale_preview_and_session_scope(app):
+    c = signed_in(app)
+    selected = upcoming_month()
+    text = INITIAL_HEADER + "Tech,One,001,Team 1,,450,0,Mon;Tue;Wed;Thu;Fri,08:00,17:00,12:00,13:00,,\n"
+    review = initial_preview(c, text, selected)
+    foreign = signed_in(app, 2)
+    with foreign.session_transaction() as session:
+        session["setup_initial_preview"] = preview_id(review)
+    assert initial_apply(foreign, review, selected).status_code == 403
+    with app.app_context():
+        db.session.get(TeamMember, 1).daily_production_objective = 11
+        db.session.commit()
+    assert initial_apply(c, review, selected).status_code == 302
+    with app.app_context():
+        assert ScheduleEntry.query.count() == 0
+        assert db.session.get(TeamMember, 1).daily_production_objective == 11
+    assert signed_in(app, 3).get("/manage/store-setup/initial-roster").status_code == 403
+
+
+def test_initial_download_is_store_scoped_and_header_compatible(app):
+    c = signed_in(app)
+    selected = upcoming_month()
+    page = c.get(f"/manage/store-setup/initial-roster?month={month(selected)}&download=template")
+    assert page.status_code == 200 and b"Tech,One,001" in page.data and b"Foreign" not in page.data
+    assert page.data.decode().splitlines()[0] == INITIAL_HEADER.strip()
+
+
+def test_manager_reviews_required_then_invalidated_after_input_change(app):
+    c = signed_in(app)
+    selected = upcoming_month()
+    contents = INITIAL_HEADER + "Tech,One,001,Team 1,,450,0,Mon;Tue;Wed;Thu;Fri,08:00,17:00,12:00,13:00,,\n"
+    review = initial_preview(c, contents, selected)
+    assert initial_apply(c, review, selected).status_code == 302
+    with app.app_context():
+        store = db.session.get(ManagedStore, 1)
+        steps = {s["key"]: s for s in setup_steps(store, selected)}
+        assert all(steps[k]["input_valid"] and steps[k]["status"] == "review" for k in ("people", "dpo", "schedule"))
+    for key, route in (("people", "review-people"), ("dpo", "review-dpo"), ("schedule", "review-schedules")):
+        path = f"/manage/store-setup/{route}?month={month(selected)}"
+        page = c.get(path)
+        fingerprint = re.search(r'name="fingerprint" value="([a-f0-9]+)"', page.get_data(as_text=True))[1]
+        assert c.post(path, data=dict(fingerprint=fingerprint)).status_code == 400
+        assert c.post(path, data=dict(fingerprint=fingerprint, confirm="yes")).status_code == 302
+        with app.app_context():
+            store = db.session.get(ManagedStore, 1)
+            assert next(s for s in setup_steps(store, selected) if s["key"] == key)["status"] == "complete"
+    with app.app_context():
+        db.session.get(TeamMember, 1).daily_production_objective = 10
+        db.session.commit()
+        store = db.session.get(ManagedStore, 1)
+        status = {s["key"]: s["status"] for s in setup_steps(store, selected)}
+        assert status["dpo"] == "review"
+        assert status["people"] == status["schedule"] == "complete"
+        assert TechnicianDPORecord.query.count() == 0
+
+
+def test_initial_preview_rejects_historical_months_and_csrf(app):
+    c = signed_in(app)
+    past = operating_today().replace(day=1) - timedelta(days=1)
+    contents = INITIAL_HEADER + "Tech,One,001,Team 1,,450,0,Mon;Tue;Wed;Thu;Fri,08:00,17:00,12:00,13:00,,\n"
+    page = initial_preview(c, contents, past)
+    assert b"Historical dates are read-only" in page.data
+    assert b'name="preview_id"' not in page.data
+    app.config["WTF_CSRF_ENABLED"] = True
+    assert initial_preview(c, contents).status_code == 400
+
+
+def test_one_off_dpo_edit_returns_to_dpo_review(app):
+    c = signed_in(app)
+    selected = upcoming_month()
+    response = c.post(f"/team_member/1/edit?setup_step=dpo&month={month(selected)}", data=dict(
+        name="One", tech_number="001", tech_level="A", team="1",
+        dpo_calculation_mode="manual", daily_production_objective="9.5",
+        hist_frh_total="450", hist_days_in_period="50", hist_training_days="0",
+        hist_vacation_days="2", expected_lift_percent="100"))
+    assert response.status_code == 302 and "review-dpo" in response.location
+    with app.app_context():
+        assert db.session.get(TeamMember, 1).daily_production_objective == 9.5

@@ -13,9 +13,11 @@ from utils.permissions import require_capability
 
 from services.store_setup import setup_steps, parse_month, operating_today, step_url
 from blueprints.setup_imports import register_setup_imports
+from blueprints.initial_setup import register_initial_setup
 
 onboarding_bp = Blueprint('onboarding', __name__)
 register_setup_imports(onboarding_bp)
+register_initial_setup(onboarding_bp)
 
 
 @onboarding_bp.get("/manage/store-setup")
@@ -265,7 +267,7 @@ def review_setup():
 
         flash('Store settings updated successfully.', 'success')
         if request.args.get("setup") == "1" and request.form.get("continue") == "yes":
-            return redirect(step_url("people", request.args.get("month")))
+            return redirect(step_url("store", request.args.get("month")))
         return redirect(url_for('onboarding.review_setup', setup=request.args.get("setup"), month=request.args.get("month")))
 
     return render_template(
@@ -310,11 +312,13 @@ def download_sample_csv():
 @login_required
 @require_capability("onboarding.manage")
 def team_upload():
+    if request.args.get("setup") == "1":
+        return redirect(url_for("onboarding.bulk_roster_setup", month=request.args.get("month")))
     form = BulkTeamUploadForm()
 
     if form.validate_on_submit():
         f = form.csv_file.data
-        if request.args.get("setup") == "1" or form.roster_only.data:
+        if form.roster_only.data:
             try:
                 imported = import_roster(current_user.store_id, f.stream.read(2_000_001))
             except (ValueError, UnicodeError, csv.Error) as error:
@@ -323,8 +327,6 @@ def team_upload():
             else:
                 db.session.commit()
                 flash(f"Added {imported} roster entries. Existing entries were skipped.", "success")
-                if request.args.get("setup") == "1":
-                    return redirect(step_url("dpo", request.args.get("month")))
                 return redirect(url_for(".store_setup"))
             return render_template('onboarding_team_upload.html', form=form, title='Bulk Team Upload')
         if not form.default_start_time.data or not form.default_end_time.data:

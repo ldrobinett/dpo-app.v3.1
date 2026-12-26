@@ -1,8 +1,8 @@
 from datetime import datetime
 
-from flask import Blueprint, render_template, url_for, flash, redirect
+from flask import Blueprint, render_template, url_for, flash, redirect, request
 from flask_login import login_required, current_user
-from utils.permissions import require_capability
+from utils.permissions import require_capability, has_capability
 from extensions import db
 from models import Team, TeamMember, ASM
 from forms import TeamForm, TeamMemberForm, ASMForm
@@ -187,6 +187,9 @@ def edit_team_member(member_id):
         form.populate_obj(member)
         db.session.commit()
         flash("Team member updated successfully!", "success")
+        if request.args.get("setup_step") in ("people", "dpo") and has_capability("onboarding.manage"):
+            endpoint = "onboarding.review_dpo" if request.args["setup_step"] == "dpo" else "onboarding.review_people"
+            return redirect(url_for(endpoint, month=request.args.get("month")))
         return redirect(url_for("teams.team_members"))
 
     previous_dpo = member.daily_production_objective or 0.0
@@ -301,6 +304,8 @@ def edit_asm(asm_id):
         asm.team_id = form.team.data.id
         db.session.commit()
         flash("Service Advisor updated successfully!", "success")
+        if request.args.get("setup_step") == "people" and has_capability("onboarding.manage"):
+            return redirect(url_for("onboarding.review_people", month=request.args.get("month")))
         return redirect(url_for("teams.view_asms"))
 
     return render_template(

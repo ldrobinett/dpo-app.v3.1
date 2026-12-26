@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="workspace-page-header">
+    <div>
+        <h1>Initial Store Setup</h1>
+        <p class="workspace-page-date mb-0">{{ store.name }} · {{ month.strftime('%B %Y') }}</p>
+    </div>
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('onboarding.review_setup', setup=1, month=month_key) }}">Store Settings</a>
+</header>
+<div class="card mb-3">
+    <div class="card-body">
+        <h2 class="h5">One roster CSV</h2>
+        <p class="mb-2">Load teams, service advisors, technicians, ten-week production history or a planning DPO, and technician working patterns together. The next three steps review the saved inputs.</p>
+        <p class="small text-muted">New or missing planning inputs and prospective shifts are initialized. Existing roster identities, DPOs, holidays and schedule entries are retained for review. V5 DPO authorization is separate.</p>
+        {% if receipt %}
+        <p class="small text-success"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+          Latest reviewed import: {{ receipt.applied_at[:10] }} · {{ receipt.counts.people }} people, {{ receipt.counts.dpos }} DPOs, {{ receipt.counts.shifts }} schedule entries added.</p>
+        {% endif %}
+        <a class="btn btn-outline-primary btn-sm" href="{{ url_for('onboarding.bulk_roster_setup', month=month_key, download='template') }}">
+            <i class="fa-solid fa-download" aria-hidden="true"></i> Download roster CSV template
+        </a>
+        <p class="small text-muted mt-2 mb-0">Existing roster data is prefilled when available. For a new store enter one row per Tech or ASM. Use DMS numbers as text, semicolon-separated work days (Mon;Tue;Wed) and HH:MM times. DPO is optional when ten-week FRH and days off are completed. Check any prefilled work patterns before using them.</p>
+        <hr>
+        <form method="post" enctype="multipart/form-data" action="{{ url_for('onboarding.bulk_roster_setup', month=month_key) }}">
+            {{ form.hidden_tag() }}
+            <div class="row g-3 align-items-end">
+                <div class="col-sm"><label class="form-label" for="csv_file">Completed roster CSV</label>
+                <input type="file" id="csv_file" name="csv_file" accept=".csv,text/csv" required class="form-control"></div>
+                <div class="col-auto"><button class="btn btn-primary" name="action" value="preview">Preview roster</button></div>
+            </div>
+        </form>
+    </div>
+</div>
+{% if review %}
+<div class="card">
+    <div class="card-body">
+        <h2 class="h5">Review {{ review.plan|length }} personnel rows</h2>
+        <p class="small text-muted">Nothing has been saved yet. Existing values are retained when they differ; make intentional one-off changes in the review steps.</p>
+        <div class="table-responsive" style="max-height: 550px; overflow-y: auto;">
+            <table class="table table-sm align-middle">
+                <thead class="table-light" style="position:sticky;top:0"><tr>
+                    <th>Person / DMS #</th><th>Team</th><th>Planning DPO</th><th>Monthly schedule</th><th>Review</th>
+                </tr></thead>
+                <tbody>
+                {% for row in review.plan %}
+                <tr>
+                    <td><strong>{{ row.name }}</strong><br><small>{{ row.kind }} · {{ row.number }} · {{ row.identity_status }}</small></td>
+                    <td>{{ row.team }}{% if row.retired %}<br><small>Retired {{ row.retired }}</small>{% endif %}</td>
+                    <td>{% if row.dpo %}{{ row.dpo.value if row.dpo.value is not none else 'Missing' }}<br><small>{{ row.dpo.source }}{% if row.dpo.hours is not none %} · {{ row.dpo.hours }} FRH / {{ 50 - row.dpo.days_off }} days{% endif %}{% if row.initialize_dpo %} · Initialize{% elif row.previous_dpo is not none %} · Saved {{ row.previous_dpo }} retained{% endif %}</small>{% else %}—{% endif %}</td>
+                    <td>{% if row.pattern %}{{ row.shifts|selectattr('action','equalto','Add')|list|length }} to add · {{ row.shifts|selectattr('action','equalto','Protected')|list|length }} protected<br><small>{% for day in row.pattern.days %}{{ weekdays[day] }}{% if not loop.last %}; {% endif %}{% endfor %} · {{ row.pattern.times.start_time[:5] }}–{{ row.pattern.times.end_time[:5] }}</small>{% else %}—{% endif %}</td>
+                    <td>{% for warning in row.warnings %}<p class="small text-warning-emphasis mb-1">{{ warning }}</p>{% else %}<small class="text-success">Ready</small>{% endfor %}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <form method="post" action="{{ url_for('onboarding.bulk_roster_setup', month=month_key) }}">
+            {{ form.hidden_tag() }}
+            <input type="hidden" name="action" value="apply">
+            <input type="hidden" name="preview_id" value="{{ identifier }}">
+            <div class="form-check my-3"><input type="checkbox" id="confirm" name="confirm" value="yes" required class="form-check-input">
+              <label for="confirm" class="form-check-label">I reviewed the roster, planning DPO values and schedules, and approve the initialization changes shown.</label></div>
+            <button type="submit" class="btn btn-primary">Apply roster &amp; Continue</button>
+        </form>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
