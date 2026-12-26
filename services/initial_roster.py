@@ -1,6 +1,7 @@
 """One reviewed source CSV for initial people, planning DPO and work patterns.
 
 Existing identities, nonblank DPO inputs, and scheduled dates are retained.
+Current technician levels are reviewed and saved from the CSV.
 This initializes legacy planning inputs, never canonical DPO authorization.
 """
 import csv
@@ -166,14 +167,21 @@ def roster_plan(store_id, rows, month, *, lock=False):
             else:
                 dpo, pattern = _planning(row), _pattern(row)
             identity_matches = old is None or (old.name == name and old.team.name == team and
-                (kind != "TECH" or ((old.tech_level or "") == row["Level"] and
-                 (old.retired_at.date() if old.retired_at else None) == retired)))
+                (kind != "TECH" or (old.retired_at.date() if old.retired_at else None) == retired))
             retired_existing = kind == "TECH" and old and old.retired_at is not None
             can_initialize = kind == "TECH" and not retired and not retired_existing and identity_matches
             warnings = []
             identity_status = "Add" if not old else "Existing" if identity_matches else "Retained — review identity"
             if not identity_matches:
                 warnings.append("Existing person differs from the CSV. Existing identity was retained; review individually.")
+            old_level = (old.tech_level or "").strip() if old and kind == "TECH" else ""
+            set_level = bool(can_initialize and row["Level"] and old_level != row["Level"])
+            if kind == "TECH":
+                if not row["Level"] and not retired and not retired_existing:
+                    warnings.append("Technician level is missing from the CSV. " +
+                        ("The saved level will be retained." if old_level else "Enter the level during Team Setup Review."))
+                if old and set_level and old_level:
+                    warnings.append(f"Update the current technician level from {old_level} to {row['Level']} after explicit review.")
             if kind == "ASM" and any(row[k] for k in ("10_Wk_FRH", "10_Wk_Days_Off", "DPO")):
                 warnings.append("Advisor DPO fields are not technician planning inputs.")
             if kind == "ASM" and any(row[k] for k in ("Work_Days", "Start_Time", "End_Time", "Lunch_Start", "Lunch_End")):
@@ -228,7 +236,8 @@ def roster_plan(store_id, rows, month, *, lock=False):
                 existing_identity=dict(name=old.name, team=old.team.name,
                     level=old.tech_level if kind == "TECH" else None,
                     retired=old.retired_at.isoformat() if kind == "TECH" and old.retired_at else None) if old else None,
-                identity_status=identity_status, dpo=dpo, previous_dpo=old_dpo, previous_inputs=history,
+                identity_status=identity_status, previous_level=old_level, set_level=set_level,
+                dpo=dpo, previous_dpo=old_dpo, previous_inputs=history,
                 governed=bool(old and kind == "TECH" and old.id in governed_ids), initialize_dpo=initialize_dpo,
                 pattern=pattern, shifts=shifts, previous_shifts=old_shifts, warnings=warnings))
         except ValueError as exc:
@@ -237,9 +246,9 @@ def roster_plan(store_id, rows, month, *, lock=False):
 
 
 def apply_roster_plan(store_id, plan, sha256):
-    """Apply initialization-only changes in the caller's single transaction."""
+    """Apply initialization and reviewed current level updates in one caller transaction."""
     teams = {team.name: team for team in Team.query.filter_by(store_id=store_id)}
-    counts = dict(people=0, dpos=0, shifts=0, protected=0, review=0)
+    counts = dict(people=0, levels=0, dpos=0, shifts=0, protected=0, review=0)
     for row in plan:
         kind = row["kind"]
         if row["member_id"] is None:
@@ -251,7 +260,7 @@ def apply_roster_plan(store_id, plan, sha256):
                 db.session.add(ASM(name=row["name"], asm_number=row["number"], team=team, store_id=store_id))
                 counts["people"] += 1
                 continue
-            member = TeamMember(name=row["name"], tech_number=row["number"], tech_level=row["level"],
+            member = TeamMember(name=row["name"], tech_number=row["number"], tech_level=row["level"] or None,
                 team=team, retired_at=datetime.combine(date.fromisoformat(row["retired"]), time.min) if row["retired"] else None,
                 daily_production_objective=db.null(), hist_frh_total=db.null(), hist_days_in_period=db.null(),
                 hist_vacation_days=db.null(), hist_training_days=db.null(), expected_lift_percent=db.null())
@@ -262,6 +271,9 @@ def apply_roster_plan(store_id, plan, sha256):
             continue
         else:
             member = db.session.get(TeamMember, row["member_id"])
+        if row["set_level"]:
+            member.tech_level = row["level"]
+            counts["levels"] += 1
         if row["initialize_dpo"]:
             inputs = row["dpo"]
             member.daily_production_objective = inputs["value"]

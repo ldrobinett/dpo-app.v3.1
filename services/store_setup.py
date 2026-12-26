@@ -155,8 +155,10 @@ def setup_steps(store, month):
     info_ok = any(f.bays_with_lifts is not None and f.bays_with_lifts >= 0 and
                   f.bays_without_lifts is not None and f.bays_without_lifts >= 0 and
                   f.bays_with_lifts + f.bays_without_lifts > 0 for f in info)
-    roster_ok = bool(team_count and roster_numbers_valid(members, "tech_number") and
-                     roster_numbers_valid(advisors, "asm_number"))
+    roster_identity_ok = bool(team_count and roster_numbers_valid(members, "tech_number") and
+                              roster_numbers_valid(advisors, "asm_number"))
+    levels = sum(bool((m.tech_level or "").strip()) for m in members)
+    roster_ok = bool(roster_identity_ok and levels == len(members))
     authorized = governed_coverage(store.id, members, start, end)
     planned = sum(finite(value) and value > 0 for member in members for value in
                   [member.calculated_dpo if member.dpo_calculation_mode == "calculated"
@@ -208,10 +210,11 @@ def setup_steps(store, month):
         from blueprints.main import get_last_workday
         metrics_ok = metrics_ok and metrics.date == get_last_workday(today)
     checks = [
-        (bool(store.name.strip() and store.is_active and owner_count and info_ok and roster_ok), bool(owner_count or members),
+        (bool(store.name.strip() and store.is_active and owner_count and info_ok and roster_identity_ok), bool(owner_count or members),
          ("Store access and bay counts on file. " if info_ok else "Confirm store access and bay counts. ") +
-         ("Roster identities are populated. Review imported DPO and schedules below." if roster_ok else "Load the initial roster CSV.")),
-        (roster_ok, bool(team_count or members or advisors), f"{team_count} teams · {len(members)} active technicians · {len(advisors)} advisors. Unique DMS numbers required."),
+         ("Roster identities are populated. Review imported DPO and schedules below." if roster_identity_ok else "Load the initial roster CSV.")),
+        (roster_ok, bool(team_count or members or advisors), f"{team_count} teams · {len(members)} active technicians · {len(advisors)} advisors. "
+         f"{levels} of {len(members)} technician levels recorded. Unique DMS numbers and technician levels required."),
         (planning_ok, bool(members), f"{planned} of {len(members)} technicians have positive planning DPOs. "
          f"V5 authority separately: {authorized} of {len(members)} verified for this month."),
         (schedule_ok, bool(shifts), f"{work_shifts} active technician work shifts · {len(covered)} of {len(members)} technicians have valid entries. Confirm the pattern and exceptions."),

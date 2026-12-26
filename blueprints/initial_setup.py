@@ -107,8 +107,8 @@ def register_initial_setup(blueprint):
                 _path(identifier).unlink(missing_ok=True)
                 session.pop("setup_initial_preview", None)
                 flash(f"Initial roster applied: {counts['people']} people added, "
-                      f"{counts['dpos']} planning DPOs initialized, {counts['shifts']} schedule entries added, "
-                      f"{counts['protected']} exceptions protected. Existing data was retained.", "success")
+                      f"{counts['levels']} technician levels recorded, {counts['dpos']} planning DPOs initialized, {counts['shifts']} schedule entries added, "
+                      f"{counts['protected']} exceptions protected. Existing identities, established DPOs and scheduled dates were retained.", "success")
                 return redirect(url_for("onboarding.review_people", month=month_key))
             previous = session.pop("setup_initial_preview", None)
             if previous:
@@ -165,10 +165,10 @@ def register_initial_setup(blueprint):
                             for key, value in proposed["times"].items())):
                         differences.append(proposed["date"])
             identity_diff = bool(person_source and (
-                person_source["name"] != m.name or person_source["team"] != m.team.name or
-                person_source["level"] != (m.tech_level or "")))
+                person_source["name"] != m.name or person_source["team"] != m.team.name))
+            level_diff = bool(person_source and person_source["level"] != (m.tech_level or "").strip())
             rows.append(dict(member=m, source=person_source, dpo=planned, source_diff=len(differences),
-                identity_diff=identity_diff,
+                identity_diff=identity_diff, level_diff=level_diff,
                 dpo_valid=planned is not None and planned > 0,
                 work=len(work), exceptions=dict(exceptions), patterns=patterns,
                 working_days="; ".join(WEEKDAYS[d] for d in sorted({s.date.weekday() for s in work})),

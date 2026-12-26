@@ -31,7 +31,7 @@ def app(tmp_path, monkeypatch):
         db.session.add_all([ManagedStore(id=i, name=f"Store {i}", url="test", admin_username="test")
                             for i in (1, 2)])
         db.session.add_all([Team(id=i, name=f"Team {i}", store_id=i) for i in (1, 2)])
-        db.session.add_all([TeamMember(id=1, team_id=1, name="One", tech_number="001", daily_production_objective=8),
+        db.session.add_all([TeamMember(id=1, team_id=1, name="One", tech_number="001", tech_level="A", daily_production_objective=8),
                             TeamMember(id=2, team_id=2, name="Foreign", tech_number="002"),
                             TeamMember(id=3, team_id=1, name="Retired", tech_number="003", retired_at=datetime(2020, 1, 1))])
         caps = [Capability(key=k) for k in CAPS]
@@ -292,9 +292,9 @@ def test_single_roster_creates_people_planning_dpo_and_monthly_patterns(app):
         first = TeamMember.query.filter_by(tech_number="004").one()
         second = TeamMember.query.filter_by(tech_number="005").one()
         retired = TeamMember.query.filter_by(tech_number="006").one()
-        assert first.daily_production_objective == 9.4
+        assert first.daily_production_objective == 9.4 and first.tech_level == "A"
         assert first.hist_frh_total == 450 and first.hist_days_in_period == 50 and first.hist_vacation_days == 2
-        assert second.daily_production_objective == 8.75 and second.hist_frh_total is None
+        assert second.daily_production_objective == 8.75 and second.hist_frh_total is None and second.tech_level == "B"
         assert retired.retired_at and retired.daily_production_objective is None
         assert first.team.store_id == 1 and ASM.query.filter_by(store_id=1, asm_number="A02").count() == 1
         shifts = ScheduleEntry.query.filter_by(team_member_id=first.id).all()
@@ -459,3 +459,40 @@ def test_excel_unpadded_times_are_accepted_in_both_csv_imports(app):
     day = future_day()
     preview = upload(c, "schedule", SCHEDULE + f"001,{day},7:00,16:00,12:00,13:00\n", day)
     assert b'name="preview_id"' in preview.data
+
+
+def test_initial_roster_updates_matching_existing_tech_level_only_after_review(app):
+    c = signed_in(app)
+    selected = upcoming_month()
+    contents = INITIAL_HEADER + "Tech,One,001,Team 1,Master Tech,,,Mon;Tue;Wed;Thu;Fri,7:00,16:00,12:00,13:00,,9.1\n"
+    page = initial_preview(c, contents, selected)
+    assert b"Master Tech" in page.data and b"Was A" in page.data
+    with app.app_context():
+        assert db.session.get(TeamMember, 1).tech_level == "A"
+        assert ScheduleEntry.query.count() == 0
+    assert initial_apply(c, page, selected).status_code == 302
+    with app.app_context():
+        person = db.session.get(TeamMember, 1)
+        assert person.tech_level == "Master Tech"
+        # Level is a current descriptive field. DPO and existing identity are protected.
+        assert person.daily_production_objective == 8
+        assert person.team_id == 1
+        assert ScheduleEntry.query.filter_by(team_member_id=1, schedule_type="WORK").count() > 0
+    review = c.get(f"/manage/store-setup/review-people?month={month(selected)}")
+    assert review.status_code == 200 and b"Master Tech" in review.data
+
+
+def test_missing_tech_level_blocks_team_validation_without_fabricating_value(app):
+    c = signed_in(app)
+    selected = upcoming_month()
+    contents = INITIAL_HEADER + "Tech,New,009,Team 1,,,,Mon,7:00,16:00,,,,9.1\n"
+    page = initial_preview(c, contents, selected)
+    assert b"Technician level is missing" in page.data
+    assert initial_apply(c, page, selected).status_code == 302
+    with app.app_context():
+        person = TeamMember.query.filter_by(tech_number="009").one()
+        assert person.tech_level is None
+        step = next(s for s in setup_steps(db.session.get(ManagedStore, 1), selected) if s["key"] == "people")
+        assert not step["input_valid"] and step["status"] == "review"
+    review = c.get(f"/manage/store-setup/review-people?month={month(selected)}")
+    assert b"Missing level" in review.data and b"Validate &amp; Continue" not in review.data

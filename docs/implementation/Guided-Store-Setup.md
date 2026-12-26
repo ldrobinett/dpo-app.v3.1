@@ -22,6 +22,8 @@ Baseline: `2cd4e2e`, first guided setup revision `77cdfe3`, September 13 archite
 - Honda pilot walkthrough with the actual CSV remains to be performed.
 
 ## Verification
-Run `python -m pytest -q tests`. Full suite: 172 tests and 68 subtests passed using disposable fixtures. New tests verify combined initialization, original header compatibility, exact store scoping, no defaults, exception preservation, idempotent repeat import, malformed input rejection, stale preview, CSRF, validation and invalidation after one-off changes.
+Run `python -m pytest -q tests`. Full suite: 174 tests and 68 subtests passed using disposable fixtures. New tests verify combined initialization, original header compatibility, exact store scoping, no defaults, exception preservation, idempotent repeat import, malformed input rejection, stale preview, CSRF, validation and invalidation after one-off changes.
 
 Clock parsing accepts both H:MM and HH:MM (including Excel-exported 7:00), while rejecting malformed, out-of-range and non-24-hour values.
+
+Technician Level is part of the initial CSV preview and the Team Setup Review. Reviewed levels populate new technicians and update matching active existing technicians without changing their DMS identity, prior DPO or existing shifts. Missing levels are flagged and block Team Setup validation. Labels are preserved as entered (trimmed), not translated into a canonical skill taxonomy.

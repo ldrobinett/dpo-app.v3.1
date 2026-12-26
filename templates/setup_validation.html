@@ -22,10 +22,10 @@
 <div class="card mb-3"><div class="card-body">
     <div class="d-flex flex-wrap gap-2 justify-content-between"><h2 class="h5">Technicians and teams</h2><a class="btn btn-sm btn-outline-secondary" href="{{ url_for('teams.teams') }}">Manage teams</a></div>
     <div class="table-responsive">
-    <table class="table table-sm align-middle"><thead><tr><th>Technician</th><th>DMS #</th><th>Team</th><th>Level</th><th></th></tr></thead><tbody>
+    <table class="table table-sm align-middle"><thead><tr><th>Technician</th><th>DMS #</th><th>Team</th><th>CSV level</th><th>Saved level</th><th></th></tr></thead><tbody>
         {% for row in rows %}
-        <tr><td>{{ row.member.name }}{% if row.identity_diff %}<br><small class="text-warning-emphasis">CSV identity differs; check assignment.</small>{% endif %}</td><td>{{ row.member.tech_number or 'Missing' }}</td><td>{{ row.member.team.name }}</td><td>{{ row.member.tech_level or '—' }}</td><td><a href="{{ url_for('teams.edit_team_member', member_id=row.member.id, setup_step='people', month=month_key) }}">Edit</a></td></tr>
-        {% else %}<tr><td colspan="5">No active technicians. Return to the initial roster or add an individual technician.</td></tr>{% endfor %}
+        <tr><td>{{ row.member.name }}{% if row.identity_diff %}<br><small class="text-warning-emphasis">CSV identity differs; check assignment.</small>{% endif %}</td><td>{{ row.member.tech_number or 'Missing' }}</td><td>{{ row.member.team.name }}</td><td>{{ row.source.level if row.source and row.source.level else '—' }}</td><td>{% if not row.member.tech_level or not row.member.tech_level|trim %}<span class="text-warning-emphasis">Missing level</span>{% else %}{{ row.member.tech_level }}{% if row.level_diff %}<br><small class="text-warning-emphasis">Differs from CSV</small>{% endif %}{% endif %}</td><td><a href="{{ url_for('teams.edit_team_member', member_id=row.member.id, setup_step='people', month=month_key) }}">Edit</a></td></tr>
+        {% else %}<tr><td colspan="6">No active technicians. Return to the initial roster or add an individual technician.</td></tr>{% endfor %}
     </tbody></table></div>
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('teams.new_team_member') }}">Add technician</a>
 </div></div>
