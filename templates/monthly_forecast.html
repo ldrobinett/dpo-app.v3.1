@@ -1,18 +1,18 @@
 {% extends "base.html" %}
+{% from "_forecast_format.html" import money, number %}
 
 {% block content %}
-    <h2 class="mb-3">Monthly Financial Forecasts</h2>
+    <header class="workspace-page-header"><div><h1>Saved Monthly Forecasts</h1><p class="workspace-page-date mb-0">Operating Forecast History</p></div><a class="btn btn-outline-secondary btn-sm" href="{{ url_for('finance.dashboard') }}">Financial Dashboard</a></header>
     <div class="row">
         <div class="col-12">
             <div class="alert alert-info" role="alert">
-                This page shows all saved monthly financial forecasts. To generate or update the forecast for the 
-                <strong>current month</strong>, go to the <a href="{{ url_for('finance.dashboard') }}" class="alert-link">Dashboard</a>.
+                Monthly forecasts are retained by operating month. Use the Financial Dashboard for the current month or Store Setup to prepare an upcoming month.
             </div>
         </div>
     </div>
     
     <div class="card shadow-sm mt-4">
-        <div class="card-body p-0">
+        <div class="card-body p-0 table-responsive">
             <table class="table table-hover mb-0">
                 <thead class="table-light">
                     <tr>
@@ -28,11 +28,11 @@
                     {% for forecast in all_forecasts %}
                         <tr>
                             <td>{{ forecast.month }}/{{ forecast.year }}</td>
-                            <td>{{ "%.2f"|format(forecast.expected_frh) }}</td>
-                            <td>${{ "%.2f"|format(forecast.labor_gross) }}</td>
-                            <td>${{ "%.2f"|format(forecast.parts_gross) }}</td>
-                            <td><strong>${{ "%.2f"|format(forecast.total_gross) }}</strong></td>
-                            <td>{{ forecast.date_updated.strftime('%Y-%m-%d') }}</td>
+                            <td>{{ number(forecast.expected_frh) }}</td>
+                            <td>{{ money(forecast.labor_gross) }}</td>
+                            <td>{{ money(forecast.parts_gross) }}</td>
+                            <td><strong>{{ money(forecast.total_gross) }}</strong></td>
+                            <td>{{ forecast.date_updated.strftime('%Y-%m-%d') if forecast.date_updated else '—' }}</td>
                         </tr>
                     {% else %}
                         <tr>

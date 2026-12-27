@@ -635,8 +635,16 @@ def test_next_month_initial_dpo_historical_max_and_validated_forecast(app):
         assert expected > 0 and db.session.get(TeamMember, 1).daily_production_objective == 12
         assert ScheduleEntry.query.filter_by(team_member_id=1, date=current).one().start_time == time(6)
     result = c.get(finance)
-    assert f"{expected:.2f} hrs".encode() in result.data
-    assert c.post(finance, data=values).status_code == 302
+    assert f"{expected:,.2f}".encode() in result.data
+    assert b"Operating Forecast" in result.data and b"Forecast Preview" in result.data
+    assert b"Validate &amp; Save Forecast" in result.data
+    assert b'id="mtd-tab"' not in result.data and b'id="kpi-tab"' not in result.data
+    saved = c.post(finance, data=dict(values, **{"continue": "yes"}))
+    assert saved.status_code == 302 and "month=" + month(selected) in saved.location
+    saved_page = c.get(finance)
+    assert b"Saved Forecast</span>" in saved_page.data
+    assert f"${expected * 135:,.2f}".encode() in saved_page.data
+    assert b"MTD Performance" in c.get("/dashboard").data
     with app.app_context():
         assert FinancialForecast.query.filter_by(store_id=1, year=selected.year, month=selected.month).one().expected_frh == expected
         assert FinancialForecast.query.filter_by(store_id=1, year=current.year, month=current.month).one().expected_frh == 99

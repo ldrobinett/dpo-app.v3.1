@@ -296,6 +296,27 @@ def dashboard():
     else:
         full_month_financial_forecast = base_month_total
 
+    # The summary is a recalculation using the displayed source assumptions.
+    # Do not label a preview as saved if the existing monthly entry differs.
+    saved_forecast = FinancialForecast.query.filter_by(
+        month=start_of_month.month, year=start_of_month.year, store_id=store_id
+    ).first()
+    assumptions_complete = user_inputs is not None and all(
+        getattr(user_inputs, field, None) is not None
+        and math.isfinite(getattr(user_inputs, field))
+        for field in FIELDS[:4]
+    )
+    forecast_matches_saved = bool(
+        saved_forecast and shared_inputs and assumptions_complete and forecast_ready
+        and not financial_form.errors
+        and all(
+            getattr(saved_forecast, field) is not None
+            and math.isclose(float(getattr(saved_forecast, field)),
+                             float(full_month_financial_forecast[field]), rel_tol=0, abs_tol=.005)
+            for field in ("labor_gross", "parts_gross", "other_gross", "total_gross", "expected_frh")
+        )
+    )
+
     # Save the forecast
     if saving:
         forecast_entry = FinancialForecast.query.filter_by(
@@ -320,7 +341,8 @@ def dashboard():
         forecast_entry.date_updated = date.today()
 
         db.session.commit()
-        flash('Shared store inputs and monthly forecast saved successfully!', 'success')
+        flash(f'{current_month_name} {current_year} operating forecast saved.' if guided else
+              'Shared store inputs and monthly forecast saved successfully!', 'success')
         if request.args.get("setup") == "1" and request.form.get("continue") == "yes":
             return redirect(step_url("route", start_of_month.strftime("%Y-%m")))
         return redirect(url_for('finance.dashboard', setup=request.args.get("setup"), month=request.args.get("month")))
@@ -402,7 +424,12 @@ def dashboard():
         mtd_member_data[member_id]['avg_hrs_per_ro'] = (mtd_member_data[member_id]['actual'] / ro_count) if ro_count > 0 else 0.0
 
     return render_template('dashboard.html',
-                           title='Dashboard',
+                           title=f'{current_month_name} {current_year} Operating Forecast' if guided else 'Financial Dashboard',
+                           guided=guided,
+                           store_name=store.name if guided else None,
+                           saved_forecast=saved_forecast,
+                           assumptions_complete=assumptions_complete,
+                           forecast_matches_saved=forecast_matches_saved,
                            weekly_member_data=weekly_member_data,
                            mtd_member_data=mtd_member_data,
                            financial_form=financial_form,

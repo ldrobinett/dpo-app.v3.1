@@ -1,0 +1,6 @@
+{% macro money(value) -%}
+    {%- if value is none -%}—{%- else -%}{{ '-$' if value < 0 else '$' }}{{ "{:,.2f}".format(value|abs) }}{%- endif -%}
+{%- endmacro %}
+{% macro number(value) -%}
+    {%- if value is none -%}—{%- else -%}{{ "{:,.2f}".format(value) }}{%- endif -%}
+{%- endmacro %}

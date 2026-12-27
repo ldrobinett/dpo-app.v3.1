@@ -110,6 +110,7 @@ def test_invalid_form_cannot_mutate_shared_or_forecast(app):
     response = client(app, 2).post('/dashboard', data=inputs(1, labor_margin='101'))
     assert response.status_code == 200 and b'Inputs were not saved' not in response.data  # base omits flashed messages
     assert b'Number must be between' in response.data
+    assert b'Review Inputs' in response.data and b'class="tab-pane fade show active"' in response.data
     with app.app_context():
         assert db.session.get(StoreForecastInputs, 1).version == 1
         assert FinancialForecast.query.one().total_gross == 1350
@@ -183,3 +184,22 @@ def test_setup_cannot_change_shared_or_legacy_forecast_after_initialization(app)
         legacy = FinancialInputs.query.filter_by(user_id=1).one()
         assert legacy.effective_labor_rate == 100
         assert legacy.bays_with_lifts == 12
+
+
+def test_forecast_summary_status_and_currency_display(app):
+    c = client(app, 1)
+    assert c.post('/dashboard', data=inputs()).status_code == 302
+    page = c.get('/dashboard')
+    assert b"$1,350.00" in page.data
+    assert b"Saved Forecast</span>" in page.data
+    history = c.get('/monthly_forecast')
+    assert b"$1,350.00" in history.data
+    with app.app_context():
+        saved = FinancialForecast.query.one()
+        saved.total_gross = 1234.56
+        db.session.commit()
+    page = c.get('/dashboard')
+    assert b"Forecast Preview" in page.data
+    assert b"Save to refresh the monthly forecast" in page.data
+    with app.app_context():
+        assert FinancialForecast.query.one().total_gross == 1234.56
