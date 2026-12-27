@@ -10,6 +10,7 @@ from wtforms.validators import DataRequired, InputRequired, Length, EqualTo, Val
 from wtforms_sqlalchemy.fields import QuerySelectField
 from models import User, Team, TeamMember, ASM
 from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
 from math import isfinite
 
 
@@ -369,18 +370,42 @@ class QuickLogForm(FlaskForm):
     notes = TextAreaField('Work Notes', validators=[Optional()])
     submit = SubmitField('Log Hours')
 
+def forecast_precision_fits(value, places):
+    """Check numeric precision without treating trailing zeroes as fractional amounts."""
+    amount = Decimal(str(value))
+    if not amount.is_finite():
+        return False
+    _, digits, exponent = amount.as_tuple()
+    extra_places = -exponent - places
+    return extra_places <= 0 or not any(digits[-extra_places:])
+
+
+def validate_forecast_precision(_form, field):
+    if field.data is not None and not forecast_precision_fits(field.data, field.places):
+        raise ValidationError("Enter whole dollars." if field.places == 0 else "Enter a margin to one decimal place.")
+
+
 class FinancialPerformanceForm(FlaskForm):
     elr = DecimalField('Effective Labor Rate ($)', places=2, validators=[Optional(), NumberRange(min=0)])
     parts_to_labor_ratio = DecimalField('Parts-to-Labor Ratio', places=2, validators=[Optional(), NumberRange(min=0)])
-    labor_margin = DecimalField('Labor Margin (%)', places=2, validators=[Optional(), NumberRange(min=0, max=100)])
-    parts_margin = DecimalField('Parts Margin (%)', places=2, validators=[Optional(), NumberRange(min=0, max=100)])
-    other_ro_gross = FloatField('Other RO Gross (+/- $)', validators=[Optional()])
-    unapplied_time_cost = FloatField('Unapplied Time Cost ($)', validators=[Optional()])
-    wholesale_gross = FloatField('Wholesale Gross (+/- $)', validators=[Optional()])
-    parts_retail_gross = FloatField('Parts Retail Gross (+/- $)', validators=[Optional()])
-    parts_inventory_adjust = FloatField('Parts Inventory Adjust (+/- $)', validators=[Optional()])
-    parts_allowance = FloatField('Parts Allowance (+/- $)', validators=[Optional()])
-    purchase_discounts = FloatField('Purchase Discounts (+/- $)', validators=[Optional()])
+    labor_margin = DecimalField('Labor Margin (%)', places=1, rounding=ROUND_HALF_UP, render_kw={"step": "0.1"},
+                                validators=[Optional(), NumberRange(min=0, max=100), validate_forecast_precision])
+    parts_margin = DecimalField('Parts Margin (%)', places=1, rounding=ROUND_HALF_UP, render_kw={"step": "0.1"},
+                                validators=[Optional(), NumberRange(min=0, max=100), validate_forecast_precision])
+    other_ro_gross = DecimalField('Other RO Gross (+/- $)', places=0, rounding=ROUND_HALF_UP,
+                                   render_kw={"step": "1"}, validators=[Optional(), validate_forecast_precision])
+    unapplied_time_cost = DecimalField('Unapplied Time Cost ($)', places=0, rounding=ROUND_HALF_UP,
+                                       render_kw={"step": "1"}, validators=[Optional(), validate_forecast_precision])
+    wholesale_gross = DecimalField('Wholesale Gross (+/- $)', places=0, rounding=ROUND_HALF_UP,
+                                    render_kw={"step": "1"}, validators=[Optional(), validate_forecast_precision])
+    parts_retail_gross = DecimalField('Parts Retail Gross (+/- $)', places=0, rounding=ROUND_HALF_UP,
+                                      render_kw={"step": "1"}, validators=[Optional(), validate_forecast_precision])
+    parts_inventory_adjust = DecimalField('Parts Inventory Adjust (+/- $)', places=0, rounding=ROUND_HALF_UP,
+                                           render_kw={"step": "1"}, validators=[Optional(), validate_forecast_precision])
+    parts_allowance = DecimalField('Parts Allowance (+/- $)', places=0, rounding=ROUND_HALF_UP,
+                                     render_kw={"step": "1"}, validators=[Optional(), validate_forecast_precision])
+    purchase_discounts = DecimalField('Purchase Discounts (+/- $)', places=0, rounding=ROUND_HALF_UP,
+                                        render_kw={"step": "1"}, validators=[Optional(), validate_forecast_precision])
     submit = SubmitField('Update Financial Inputs')
 
 class ReconciliationForm(FlaskForm):

@@ -29,6 +29,9 @@
                 {% if financial_form.errors %}
                     <span class="forecast-state"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> Review Inputs</span>
                     <span>Showing the previous calculation, not the edited values.</span>
+                {% elif precision_review_required %}
+                    <span class="forecast-state">Review Input Precision</span>
+                    <span>Summary uses the original saved assumptions until you confirm the displayed values.</span>
                 {% elif forecast_matches_saved %}
                     <span class="forecast-state forecast-state-saved"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Saved Forecast</span>
                     <span>{% if saved_forecast.date_updated %}Saved {{ saved_forecast.date_updated.strftime('%b %d, %Y') }}{% else %}Matches the saved monthly forecast.{% endif %}</span>
@@ -133,6 +136,9 @@
             {% if guided and not forecast_ready %}
             <div class="alert alert-warning forecast-form-alert">Validate Step 3 DPOs and Step 4 Schedules before saving. <a href="{{ url_for('onboarding.store_setup', month=forecast_month) }}">Return to Store Setup</a></div>
             {% endif %}
+            {% if precision_review_required %}
+            <div class="alert alert-info forecast-form-alert">Some existing assumptions use extra decimal places. The form displays the required precision; the forecast still uses the original amounts until you save.</div>
+            {% endif %}
             {% if financial_form.errors %}
             <div class="alert alert-danger forecast-form-alert" role="alert">The forecast was not saved. Correct the highlighted inputs and try again.
                 {% if financial_form.errors.get("csrf_token") %}<p class="mb-0">{{ financial_form.csrf_token.errors|join(', ') }}</p>{% endif %}
@@ -152,7 +158,7 @@
                 </fieldset>
                 <fieldset class="forecast-form-section">
                     <legend>Service Gross Adjustments</legend>
-                    <p class="forecast-section-help">Enter positive additions and negative deductions.</p>
+                    <p class="forecast-section-help">Enter whole-dollar additions and deductions using positive or negative amounts.</p>
                     <div class="forecast-field-grid">
                         {{ forecast_field(financial_form.other_ro_gross, "Other RO Gross", "$", true) }}
                         <div>
@@ -163,7 +169,7 @@
                 </fieldset>
                 <fieldset class="forecast-form-section">
                     <legend>Parts Gross Adjustments</legend>
-                    <p class="forecast-section-help">Enter positive amounts for additional gross and negative amounts for deductions.</p>
+                    <p class="forecast-section-help">Enter whole-dollar additions and deductions using positive or negative amounts.</p>
                     <div class="forecast-field-grid">
                         {{ forecast_field(financial_form.wholesale_gross, "Wholesale Gross", "$", true) }}
                         {{ forecast_field(financial_form.parts_retail_gross, "Parts Retail Gross", "$", true) }}

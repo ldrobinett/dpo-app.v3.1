@@ -5,7 +5,7 @@ from models import (
     ScheduleEntry, WorkLog, TeamSchedule, Team,
     ProductionObjectiveMemo, FinancialForecast, FinancialInputs, StoreForecastInputs, TeamMember, User, ManagedStore
 )
-from forms import FinancialPerformanceForm
+from forms import FinancialPerformanceForm, forecast_precision_fits
 from services.forecast_inputs import (
     FIELDS, ForecastConflict, as_inputs, legacy_candidates, stage_inputs, values_from,
 )
@@ -166,6 +166,16 @@ def dashboard():
         user_inputs = selected
 
     financial_form = FinancialPerformanceForm(obj=user_inputs)
+    precision_review_required = False
+    if user_inputs:
+        for name in FIELDS[2:]:
+            source_value = getattr(user_inputs, name, None)
+            if source_value is not None:
+                # The preview retains the exact stored economics. Render these
+                # fields using the reviewed entry precision without changing storage.
+                amount = Decimal(str(source_value))
+                precision_review_required |= not forecast_precision_fits(amount, financial_form[name].places)
+                financial_form[name].data = amount
     if request.method == 'GET' and user_inputs:
         # Form field name differs from the database attribute.
         financial_form.elr.data = user_inputs.effective_labor_rate
@@ -308,7 +318,7 @@ def dashboard():
     )
     forecast_matches_saved = bool(
         saved_forecast and shared_inputs and assumptions_complete and forecast_ready
-        and not financial_form.errors
+        and not financial_form.errors and not precision_review_required
         and all(
             getattr(saved_forecast, field) is not None
             and math.isclose(float(getattr(saved_forecast, field)),
@@ -430,6 +440,7 @@ def dashboard():
                            saved_forecast=saved_forecast,
                            assumptions_complete=assumptions_complete,
                            forecast_matches_saved=forecast_matches_saved,
+                           precision_review_required=precision_review_required,
                            weekly_member_data=weekly_member_data,
                            mtd_member_data=mtd_member_data,
                            financial_form=financial_form,

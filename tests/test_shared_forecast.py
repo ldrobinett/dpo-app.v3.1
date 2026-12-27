@@ -203,3 +203,64 @@ def test_forecast_summary_status_and_currency_display(app):
     assert b"Save to refresh the monthly forecast" in page.data
     with app.app_context():
         assert FinancialForecast.query.one().total_gross == 1234.56
+
+
+
+ADJUSTMENT_FIELDS = ("other_ro_gross", "unapplied_time_cost", "wholesale_gross", "parts_retail_gross",
+                     "parts_inventory_adjust", "parts_allowance", "purchase_discounts")
+
+
+def input_tag(page, name):
+    import re
+    return re.search(fr'<input\b[^>]*\bname="{name}"[^>]*>', page.get_data(as_text=True))[0]
+
+
+def test_forecast_entry_precision_and_saved_cents(app):
+    c = client(app, 1)
+    gross_values = dict(zip(ADJUSTMENT_FIELDS, ("12500", "3000", "4500", "0", "-1000", "-300", "250")))
+    assert c.post('/dashboard', data=inputs(labor_margin="50.1", parts_margin="40.20",
+                                           elr="150.25", parts_to_labor_ratio="1.05",
+                                           **gross_values)).status_code == 302
+    page = c.get('/dashboard')
+    for name, amount in gross_values.items():
+        tag = input_tag(page, name)
+        assert 'step="1"' in tag and f'value="{amount}"' in tag
+    for name, amount in (("labor_margin", "50.1"), ("parts_margin", "40.2")):
+        tag = input_tag(page, name)
+        assert 'step="0.1"' in tag and f'value="{amount}"' in tag
+    assert 'value="150.25"' in input_tag(page, 'elr')
+    assert 'value="1.05"' in input_tag(page, 'parts_to_labor_ratio')
+    with app.app_context():
+        forecast = FinancialForecast.query.one()
+        expected = 10 * 150.25 * .501 + 12500 - 3000 + 10 * 150.25 * 1.05 * .402 + 4500 - 1000 - 300 + 250
+        assert forecast.total_gross == pytest.approx(expected)
+        assert f"${expected:,.2f}".encode() in page.data
+
+
+@pytest.mark.parametrize('name', ADJUSTMENT_FIELDS + ('labor_margin', 'parts_margin'))
+def test_fractional_forecast_values_are_rejected_without_writes(app, name):
+    c = client(app, 1)
+    result = c.post('/dashboard', data=inputs(**{name: "12.34"}))
+    assert result.status_code == 200
+    assert (b"Enter whole dollars." if name in ADJUSTMENT_FIELDS else b"Enter a margin to one decimal place.") in result.data
+    with app.app_context():
+        assert StoreForecastInputs.query.count() == 0
+        assert FinancialForecast.query.count() == 0
+
+
+def test_existing_fractional_assumptions_are_reviewed_not_mutated_on_get(app):
+    c = client(app, 1)
+    assert c.post('/dashboard', data=inputs()).status_code == 302
+    with app.app_context():
+        row = db.session.get(StoreForecastInputs, 1)
+        row.values = dict(row.values, other_ro_gross=123.5, labor_margin=50.15)
+        db.session.commit()
+    response = c.get('/dashboard')
+    assert b"Review Input Precision" in response.data
+    assert 'value="124"' in input_tag(response, "other_ro_gross")
+    assert 'value="50.2"' in input_tag(response, "labor_margin")
+    with app.app_context():
+        row = db.session.get(StoreForecastInputs, 1)
+        assert row.values["other_ro_gross"] == 123.5
+        assert row.values["labor_margin"] == 50.15
+        assert FinancialForecast.query.one().total_gross == 1350
