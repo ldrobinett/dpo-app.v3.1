@@ -102,6 +102,8 @@ def create_app():
             return {}
         stored = session.get("store_setup_period")
         month_key = stored[2] if stored and len(stored) == 3 and stored[:2] == [current_user.get_id(), current_user.store_id] else default_setup_month().strftime("%Y-%m")
+        if step_id == "forecast" and request.args.get("setup") != "1":
+            return dict(setup_navigation=dict(month=month_key, section_title="Financial Management"))
         if step_id in ("route", "hours", "metrics") and request.endpoint != "onboarding.month_closeout":
             return dict(setup_navigation=dict(month=month_key, daily_operations=True))
         index = next(i for i, step in enumerate(STEPS) if step[0] == step_id)

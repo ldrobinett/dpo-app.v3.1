@@ -18,6 +18,7 @@ from sqlalchemy.orm import joinedload
 import traceback # Import for logging
 from utils.permissions import has_capability, require_capability
 from services.production_pace import shop_production_today
+from services.forecast_history import (saved_forecasts, options as forecast_options, history_view, saved_detail, parse_quarter)
 from .team_performance import build_progress, summarize_progress
 from pytz import timezone
 
@@ -112,6 +113,24 @@ def apply_financial_adjustments(forecast_data, user_inputs):
 def dashboard():
     guided = request.args.get("setup") == "1"
     forecast_ready = True
+    if request.args.get("saved_month") is not None:
+        if guided:
+            abort(400, "Select a saved forecast outside guided setup.")
+        if request.method != "GET":
+            abort(405)
+        selection = request.args["saved_month"]
+        if selection == "live":
+            return redirect(url_for("finance.dashboard"))
+        from services.store_setup import operating_today, parse_month
+        if not selection:
+            abort(400, "Choose a saved forecast month.")
+        try:
+            period = parse_month(selection)
+        except ValueError as exc:
+            abort(400, str(exc))
+        detail, choices = saved_detail(current_user.store_id, period, operating_today())
+        return render_template("saved_forecast_detail.html", title=f"{detail['label']} Saved Forecast",
+                               detail=detail, forecast_choices=choices)
     if guided:
         from services.store_setup import operating_today, requested_setup_month, step_url, setup_steps
         if not has_capability("onboarding.manage") or current_user.is_operator:
@@ -436,6 +455,7 @@ def dashboard():
     return render_template('dashboard.html',
                            title=f'{current_month_name} {current_year} Operating Forecast' if guided else 'Financial Dashboard',
                            guided=guided,
+                           forecast_choices=forecast_options(saved_forecasts(store_id)) if not guided else [],
                            store_name=store.name if guided else None,
                            saved_forecast=saved_forecast,
                            assumptions_complete=assumptions_complete,
@@ -476,13 +496,15 @@ def monthly_forecast():
         flash('Session expired or user not fully authenticated. Please log in.', 'warning')
         return redirect(url_for('auth.login'))
 
-    all_forecasts = FinancialForecast.query.filter_by(
-        store_id=current_user.store_id
-    ).order_by(FinancialForecast.year.desc(), FinancialForecast.month.desc()).all()
+    from services.store_setup import operating_today, parse_month
+    try:
+        period = parse_month(request.args["period"]) if request.args.get("period") else None
+        quarter = parse_quarter(request.args["quarter"]) if request.args.get("quarter") else None
+    except ValueError as exc:
+        abort(400, str(exc))
+    view = history_view(current_user.store_id, operating_today(), period=period, quarter=quarter)
+    return render_template("monthly_forecast.html", title="Saved Monthly Forecasts", **view)
 
-    return render_template('monthly_forecast.html',
-                           title='Monthly Forecast',
-                           all_forecasts=all_forecasts)
 
 @finance_bp.route("/production_display")
 @login_required

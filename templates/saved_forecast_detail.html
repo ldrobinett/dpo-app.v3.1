@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "_forecast_picker.html" import dashboard_picker %}
+{% from "_saved_forecast_detail.html" import saved_detail %}
+{% block content %}
+<div class="forecast-workspace">
+    <header class="workspace-page-header forecast-page-header">
+        <div><h1>Financial Dashboard</h1><p class="workspace-page-date mb-0">Saved Operating Forecasts</p></div>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('finance.monthly_forecast', period=detail.key) }}">Forecast History &amp; Tracker</a>
+    </header>
+    <div class="card history-picker-card">
+        {{ dashboard_picker(forecast_choices, detail.key) }}
+    </div>
+    {{ saved_detail(detail) }}
+</div>
+{% endblock %}

@@ -829,3 +829,126 @@ def test_closeout_conflicts_and_scope(app, monkeypatch):
         db.session.commit()
     assert closeout_confirm(c, "hours", page).status_code == 409
     assert signed_in(app, 3).get("/manage/store-setup/closeout/route?month=2027-01").status_code == 403
+
+
+def test_saved_forecast_history_quarter_and_dashboard_read_only(app, monkeypatch):
+    from decimal import Decimal
+    from services import store_setup
+    from models import FinancialForecast, StoreForecastInputs
+    from services.forecast_history import history_view
+    monkeypatch.setattr(store_setup, "operating_today", lambda: date(2027, 2, 15))
+    c = signed_in(app)
+    with app.app_context():
+        db.session.add_all([
+            FinancialForecast(store_id=1, year=2026, month=12, expected_frh=2000,
+                              labor_gross=200000, other_gross=5000, parts_gross=95000, total_gross=300000),
+            FinancialForecast(store_id=1, year=2027, month=1, expected_frh=2259.3,
+                              labor_gross=235146.67, other_gross=5000, parts_gross=134928.28, total_gross=375074.95),
+            FinancialForecast(store_id=1, year=2027, month=3, expected_frh=2200,
+                              labor_gross=230000, other_gross=0, parts_gross=120000, total_gross=350000),
+            FinancialForecast(store_id=2, year=2027, month=2, expected_frh=999, total_gross=9999999),
+            # A raw legacy metrics row is not a confirmed month-end closeout.
+            DailyMetrics(store_id=1, date=date(2027, 1, 31), total_gross=400000),
+        ])
+        db.session.commit()
+    # Keep January as the setup period while looking at a different historical forecast.
+    c.get("/manage/store-setup?month=2027-01")
+    history = c.get("/monthly_forecast?period=2027-01")
+    assert history.status_code == 200
+    assert b"12-Month Gross Trend" in history.data and b"Feb 2026" in history.data
+    assert b"$375,074.95" in history.data and b"$725,074.95" in history.data
+    assert b"2 of 3 Months Saved" in history.data
+    assert b"$75,074.95" in history.data  # December-to-January saved forecast increase.
+    assert b"$9,999,999.00" not in history.data and b"$400,000.00" not in history.data
+    with app.app_context():
+        v = history_view(1, date(2027, 2, 15), period=date(2027, 3, 1))
+        q = v["selected_quarter"]
+        assert q["forecast_count"] == 2 and q["actual_count"] == 0
+        assert q["forecast_gross"] == Decimal("725074.95")
+        assert q["variance"] is None and v["selected"]["month_change"] is None
+        assert len(v["chart"]["series"][0]["segments"]) == 1  # Dec -> Jan, never Jan -> Mar.
+    saved = c.get("/dashboard?saved_month=2026-12")
+    assert saved.status_code == 200
+    assert b"$300,000.00" in saved.data and b"$205,000.00" in saved.data
+    assert b"Read-only Forecast" in saved.data and b'forecast-assumptions-form' not in saved.data
+    assert b'Forecast Period' in saved.data and b'Current Month' in saved.data
+    assert c.get("/dashboard?saved_month=2027-02").status_code == 200
+    assert b"No operating forecast was saved" in c.get("/dashboard?saved_month=2027-02").data
+    assert c.post("/dashboard?saved_month=2026-12", data={"elr": "999", "input_version": "0"}).status_code == 405
+    assert c.get("/dashboard?saved_month=invalid").status_code == 400
+    assert c.get("/monthly_forecast?quarter=2027-Q5").status_code == 400
+    assert c.get("/dashboard?saved_month=live").status_code == 302
+    assert c.get("/monthly_forecast?quarter=2027-Q1").status_code == 200
+    assert b"Q2 2027 Performance Tracker" in c.get("/monthly_forecast?quarter=2027-Q2").data
+    with c.session_transaction() as session:
+        assert session["store_setup_period"][2] == "2027-01"
+    with app.app_context():
+        assert FinancialForecast.query.filter_by(store_id=1, year=2026, month=12).one().total_gross == 300000
+        assert StoreForecastInputs.query.count() == 0
+
+
+def test_quarter_tracker_comparison_uses_only_confirmed_matching_periods(app, monkeypatch):
+    from decimal import Decimal
+    from services import store_setup
+    from services.month_closeout import write_closeout
+    from services.forecast_history import history_view
+    from models import FinancialForecast
+    monkeypatch.setattr(store_setup, "operating_today", lambda: date(2027, 3, 2))
+    c = signed_in(app)
+    with app.app_context():
+        db.session.add_all([
+            FinancialForecast(store_id=1, year=2027, month=1, total_gross=100, expected_frh=10),
+            FinancialForecast(store_id=1, year=2027, month=2, total_gross=200, expected_frh=20),
+            # February actual is genuinely zero, January actual 120; March absent.
+            DailyMetrics(store_id=1, date=date(2027, 1, 31), labor_gross=90, parts_gross=30,
+                         sublet_gross=0, cp_ros_mtd=4, total_gross=120),
+            DailyMetrics(store_id=1, date=date(2027, 2, 28), labor_gross=0, parts_gross=0,
+                         sublet_gross=0, cp_ros_mtd=0, total_gross=0),
+        ])
+        db.session.commit()
+        from services.month_closeout import metrics_snapshot
+        for cutoff, received, name in [(date(2027, 1, 31), date(2027, 2, 1), "January Final"),
+                                       (date(2027, 2, 28), date(2027, 3, 1), "February Final")]:
+            values = metrics_snapshot(1, cutoff)[0]
+            values.pop("id")
+            write_closeout(dict(store_id=1, kind="metrics", user_id="u:1",
+                                period_start=cutoff.replace(day=1).isoformat(), period_end=cutoff.isoformat(),
+                                data=values, name=name, sha256="test"), received, name)
+        q = history_view(1, date(2027, 3, 2), quarter=date(2027, 1, 1))["selected_quarter"]
+        assert q["actual_count"] == q["matched_count"] == 2 and q["forecast_count"] == 2
+        assert q["actual_gross"] == Decimal("120.00") and q["variance"] == Decimal("-180.00")
+        assert q["matched_forecast"] == Decimal("300.00")
+        # A subsequent unreviewed change invalidates January actual and comparison.
+        row = DailyMetrics.query.filter_by(store_id=1, date=date(2027, 1, 31)).one()
+        row.total_gross = 130
+        db.session.commit()
+        q = history_view(1, date(2027, 3, 2), quarter=date(2027, 1, 1))["selected_quarter"]
+        assert q["forecast_gross"] == Decimal("300.00")
+        assert q["actual_count"] == q["matched_count"] == 1
+        assert q["matched_forecast"] == Decimal("200.00") and q["actual_gross"] == Decimal("0.00")
+        assert q["variance"] == Decimal("-200.00")
+    page = c.get("/monthly_forecast?period=2027-02")
+    assert page.status_code == 200 and b"February Final" in page.data
+    assert b"1 of 3 matched months" in page.data and b"-$200.00" in page.data
+    assert b"January Final" not in page.data
+
+
+def test_quarter_change_compares_complete_quarters_across_year_boundary(app):
+    from decimal import Decimal
+    from services.forecast_history import history_view
+    from models import FinancialForecast
+    with app.app_context():
+        for year, months, gross in ((2026, (10, 11, 12), 100), (2027, (1, 2, 3), 120)):
+            for month_number in months:
+                db.session.add(FinancialForecast(store_id=1, year=year, month=month_number,
+                                                  total_gross=gross))
+        db.session.commit()
+        result = history_view(1, date(2027, 1, 2), period=date(2027, 3, 1))
+        quarter = result["selected_quarter"]
+        assert quarter["previous_quarter_label"] == "Q4 2026"
+        assert quarter["quarter_change"] == Decimal("60.00")
+        assert quarter["quarter_change_pct"] == Decimal("20.00")
+        db.session.delete(FinancialForecast.query.filter_by(store_id=1, year=2026, month=10).one())
+        db.session.commit()
+        quarter = history_view(1, date(2027, 1, 2), period=date(2027, 3, 1))["selected_quarter"]
+        assert quarter["quarter_change"] is None

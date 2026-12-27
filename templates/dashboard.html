@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_forecast_format.html" import money, number %}
+{% from "_forecast_picker.html" import dashboard_picker %}
 {% macro forecast_field(field, label, unit=None, prefix=false) -%}
     <div class="forecast-field">
         {{ field.label(text=label, class="form-label") }}
@@ -16,8 +17,10 @@
             <h1>{% if guided %}{{ current_month_name }} {{ current_year }} Operating Forecast{% else %}Financial Dashboard{% endif %}</h1>
             <p class="workspace-page-date mb-0">{% if guided %}{{ store_name }}{% else %}{{ current_month_name }} {{ current_year }} Operating Forecast{% endif %}</p>
         </div>
-        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('finance.monthly_forecast') }}">Saved Forecasts</a>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('finance.monthly_forecast', period=forecast_month) }}">Forecast History &amp; Tracker</a>
     </header>
+
+    {% if not guided %}<div class="card history-picker-card">{{ dashboard_picker(forecast_choices) }}</div>{% endif %}
 
     <section class="forecast-summary" aria-label="{{ current_month_name }} {{ current_year }} forecast summary">
         <div class="forecast-summary-top">

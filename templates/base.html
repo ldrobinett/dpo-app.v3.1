@@ -76,7 +76,7 @@
         {% if setup_navigation %}
         <nav class="setup-nav d-flex flex-wrap align-items-center justify-content-between gap-2" aria-label="Store setup steps">
             <a href="{{ url_for('onboarding.store_setup', month=setup_navigation.month) }}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Store Setup</a>
-            <span class="small text-muted">{% if setup_navigation.daily_operations %}Daily Operations{% else %}Step {{ setup_navigation.number }} of {{ setup_navigation.total }} · {{ setup_navigation.title }}{% endif %}</span>
+            <span class="small text-muted">{% if setup_navigation.section_title %}{{ setup_navigation.section_title }}{% elif setup_navigation.daily_operations %}Daily Operations{% else %}Step {{ setup_navigation.number }} of {{ setup_navigation.total }} · {{ setup_navigation.title }}{% endif %}</span>
             <div class="d-flex gap-3">
                 {% if setup_navigation.previous %}<a href="{{ setup_navigation.previous }}">‹ Previous</a>{% endif %}
                 {% if setup_navigation.following %}<a href="{{ setup_navigation.following }}">Next ›</a>{% endif %}
