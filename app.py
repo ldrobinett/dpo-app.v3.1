@@ -81,11 +81,13 @@ def create_app():
 
     @app.context_processor
     def inject_setup_navigation():
-        from services.store_setup import STEPS, STEP_ENDPOINTS, parse_month, step_url, requested_setup_month
+        from services.store_setup import STEPS, STEP_ENDPOINTS, parse_month, step_url, requested_setup_month, default_setup_month
         if not current_user.is_authenticated or current_user.is_operator or not can("onboarding.manage"):
             return {}
         step_id = next((key for key, endpoints in STEP_ENDPOINTS.items()
                         if request.endpoint in endpoints), None)
+        if request.endpoint == "onboarding.month_closeout":
+            step_id = request.view_args.get("kind")
         if request.endpoint == "teams.edit_team_member" and request.args.get("setup_step") == "dpo":
             step_id = "dpo"
         if request.endpoint == "onboarding.store_setup" or step_id:
@@ -99,7 +101,9 @@ def create_app():
         if not step_id:
             return {}
         stored = session.get("store_setup_period")
-        month_key = stored[2] if stored and len(stored) == 3 and stored[:2] == [current_user.get_id(), current_user.store_id] else parse_month(None).strftime("%Y-%m")
+        month_key = stored[2] if stored and len(stored) == 3 and stored[:2] == [current_user.get_id(), current_user.store_id] else default_setup_month().strftime("%Y-%m")
+        if step_id in ("route", "hours", "metrics") and request.endpoint != "onboarding.month_closeout":
+            return dict(setup_navigation=dict(month=month_key, daily_operations=True))
         index = next(i for i, step in enumerate(STEPS) if step[0] == step_id)
         return dict(setup_navigation=dict(
             month=month_key, number=index + 1, total=len(STEPS),

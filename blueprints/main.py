@@ -115,8 +115,8 @@ def get_daily_metrics(store_id: int, metrics_date: date) -> dict:
         "today_labor_gross": metrics.labor_gross if metrics else 0,
         "today_parts_gross": metrics.parts_gross if metrics else 0,
         "today_sublet_gross": metrics.sublet_gross if metrics else 0,
-        "today_appts": metrics.today_appts if metrics else 0,
-        "appt_7_day": metrics.appt_7_day if metrics else 0,
+        "today_appts": (metrics.today_appts or 0) if metrics else 0,
+        "appt_7_day": (metrics.appt_7_day or 0) if metrics else 0,
     }
 
 

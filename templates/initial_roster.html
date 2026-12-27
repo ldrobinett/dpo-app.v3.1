@@ -9,24 +9,23 @@
 </header>
 <div class="card mb-3">
     <div class="card-body">
-        <h2 class="h5">One roster CSV</h2>
-        <p class="mb-2">Load teams, service advisors, technicians and their levels, optional ten-week production history and an Initial DPO, and technician working patterns together. The next three steps review the saved inputs.</p>
-        <p class="small text-muted">After confirmation, CSV levels, planning DPOs and working patterns are saved for matched technicians. Ordinary work shifts from today through the selected month are updated to match the file. Past dates, PTO, training, holidays and other exceptions are protected. V5 DPO authorization is separate.</p>
+        <p class="mb-2">Establish the store’s operating roster, technician levels, production objectives, and work schedules for {{ month.strftime('%B %Y') }}. Review and validate each area in the next three steps.</p>
+        <p class="small text-muted">After confirmation, initial levels, planning DPOs and work schedules are saved for matched technicians. Ordinary work shifts from today through the selected month are updated to match the file. Past dates, PTO, training, holidays and other exceptions are protected. Governed DPO authorization is separate.</p>
         {% if receipt %}
         <p class="small text-success"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>
           Latest reviewed import for {{ month.strftime('%B %Y') }}: {{ receipt.applied_at[:10] }} · {% if receipt.counts.get('technicians') is not none %}{{ receipt.counts.dpo_covered }}/{{ receipt.counts.technicians }} CSV technicians with saved DPO · {{ receipt.counts.schedule_covered }}/{{ receipt.counts.technicians }} with work schedules · {% endif %} {{ receipt.counts.people }} people, {{ receipt.counts.get('levels', 0) }} technician levels, {{ receipt.counts.dpos }} DPOs, {{ receipt.counts.shifts }} shifts added, {{ receipt.counts.get('updated_shifts', 0) }} updated, {{ receipt.counts.get('removed_shifts', 0) }} removed.</p>
         {% endif %}
         <a class="btn btn-outline-primary btn-sm" href="{{ url_for('onboarding.bulk_roster_setup', month=month_key, download='template') }}">
-            <i class="fa-solid fa-download" aria-hidden="true"></i> Download roster CSV template
+            <i class="fa-solid fa-download" aria-hidden="true"></i> Download Roster Template
         </a>
-        <p class="small text-muted mt-2 mb-0">Existing roster data is prefilled when available. For a new store enter one row per Tech or ASM. Use DMS numbers as text, semicolon-separated work days (Mon;Tue;Wed) and 24-hour times (7:00 or 07:00). The DPO column is the Initial DPO. Historic FRH and days off are optional; the higher available value is saved as the planning DPO. Check any prefilled work patterns before using them.</p>
+        <details class="small text-muted mt-2"><summary>File Preparation Guide</summary><p class="mt-2 mb-0">Existing roster data is prefilled when available. For a new store enter one row per Tech or ASM. Use DMS numbers as text, semicolon-separated work days (Mon;Tue;Wed) and 24-hour times (7:00 or 07:00). The DPO column is the Initial DPO. Historic FRH and days off are optional; the higher available value is saved as the planning DPO. Check any prefilled work patterns before using them.</p></details>
         <hr>
         <form method="post" enctype="multipart/form-data" action="{{ url_for('onboarding.bulk_roster_setup', month=month_key) }}">
             {{ form.hidden_tag() }}
             <div class="row g-3 align-items-end">
-                <div class="col-sm"><label class="form-label" for="csv_file">Completed roster CSV</label>
+                <div class="col-sm"><label class="form-label" for="csv_file">Upload Completed Roster</label>
                 <input type="file" id="csv_file" name="csv_file" accept=".csv,text/csv" required class="form-control"></div>
-                <div class="col-auto"><button class="btn btn-primary" name="action" value="preview">Preview roster</button></div>
+                <div class="col-auto"><button class="btn btn-primary" name="action" value="preview">Review Roster</button></div>
             </div>
         </form>
     </div>
@@ -34,12 +33,12 @@
 {% if review %}
 <div class="card">
     <div class="card-body">
-        <h2 class="h5">Review {{ review.plan|length }} personnel rows</h2>
+        <h2 class="h5">Review {{ review.plan|length }} Personnel Records</h2>
         <p class="small text-muted">Nothing has been saved yet. Confirm to apply the CSV planning values and work patterns in one operation, then validate or adjust individual inputs in the next steps.</p>
         <div class="table-responsive" style="max-height: 550px; overflow-y: auto;">
             <table class="table table-sm align-middle">
                 <thead class="table-light" style="position:sticky;top:0"><tr>
-                    <th>Person / DMS #</th><th>Team</th><th>Technician level</th><th>Initial / Historical / Planning DPO</th><th>Monthly schedule</th><th>Review</th>
+                    <th>Person / DMS #</th><th>Team</th><th>Initial Level</th><th>Initial / Historical / Planning DPO</th><th>Monthly Schedule</th><th>Review</th>
                 </tr></thead>
                 <tbody>
                 {% for row in review.plan %}
@@ -61,7 +60,7 @@
             <input type="hidden" name="preview_id" value="{{ identifier }}">
             <div class="form-check my-3"><input type="checkbox" id="confirm" name="confirm" value="yes" required class="form-check-input">
               <label for="confirm" class="form-check-label">I reviewed the roster, technician levels, planning DPO values and schedules, and approve the changes shown, including replacement of ordinary work shifts and planning DPO values.</label></div>
-            <button type="submit" class="btn btn-primary">Apply roster &amp; Continue</button>
+            <button type="submit" class="btn btn-primary">Apply Roster &amp; Continue</button>
         </form>
     </div>
 </div>

@@ -12,22 +12,22 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import inspect
 
 from extensions import db
-from models import (ASM, DailyMetrics, FinancialForecast, FinancialInputs,
-                    RepairOrder, ScheduleEntry, StoreForecastInputs, Team,
-                    TeamMember, User, WorkLog)
+from models import (ASM, FinancialForecast, FinancialInputs, ScheduleEntry,
+                    StoreForecastInputs, Team, TeamMember, User)
 from services.forecast_inputs import FIELDS
 from services.setup_review import last_receipt, evidence_fingerprint, is_reviewed
+from services.month_closeout import closeout_status, closeout_period, KINDS
 
 STEPS = (
-    ("store", "Store Information & Initial CSV", "onboarding.bulk_roster_setup", "onboarding.manage"),
-    ("people", "Team Setup Review", "onboarding.review_people", "teams.manage"),
-    ("dpo", "Daily Production Objectives Review", "onboarding.review_dpo", "teams.manage"),
-    ("schedule", "Technician Schedules Review", "onboarding.review_schedule", "schedule.manage"),
+    ("store", "Initial Store Setup", "onboarding.bulk_roster_setup", "onboarding.manage"),
+    ("people", "Technicians and Teams", "onboarding.review_people", "teams.manage"),
+    ("dpo", "Daily Production Objectives", "onboarding.review_dpo", "teams.manage"),
+    ("schedule", "Technician Work Schedules", "onboarding.review_schedule", "schedule.manage"),
     ("forecast", "Monthly Forecast", "finance.dashboard", "finance.view"),
-    ("route", "Route Sheet", "routesheet.cdk_audit_upload", "routesheet.edit"),
-    ("hours", "Technician Hours", "reconciliation.reconcile_logs", "worklog.manage"),
-    ("metrics", "MTD Metrics", "main.input_metrics", "manage.view"),
-    ("review", "Setup Review", "onboarding.store_setup", "onboarding.manage"),
+    ("route", "Route Sheet", "onboarding.month_closeout", "routesheet.edit"),
+    ("hours", "Technician Hours", "onboarding.month_closeout", "worklog.manage"),
+    ("metrics", "Month-End Metrics", "onboarding.month_closeout", "manage.view"),
+    ("review", "Launch Review", "onboarding.store_setup", "onboarding.manage"),
 )
 STEP_ENDPOINTS = {
     "store": {"onboarding.bulk_roster_setup", "onboarding.team_upload", "onboarding.review_setup", "users.list_users", "users.create_user", "users.edit_user"},
@@ -69,6 +69,10 @@ def parse_month(value):
 
 
 
+def default_setup_month():
+    return (operating_today().replace(day=28) + timedelta(days=4)).replace(day=1)
+
+
 def requested_setup_month():
     """Remember the selected month for this signed-in user and store."""
     from flask import request, session
@@ -79,7 +83,7 @@ def requested_setup_month():
         if (isinstance(saved, list) and len(saved) == 3 and
                 saved[:2] == [current_user.get_id(), current_user.store_id]):
             raw = saved[2]
-    month = parse_month(raw)
+    month = parse_month(raw) if raw is not None else default_setup_month()
     session["store_setup_period"] = [current_user.get_id(), current_user.store_id, month.strftime("%Y-%m")]
     return month
 
@@ -211,28 +215,6 @@ def setup_steps(store, month):
                          for s in shifts if s.schedule_type == "WORK"]
         forecast_ok = all(finite(v) for v in source_values) and math.isclose(
             forecast.expected_frh, sum(source_values), abs_tol=.01)
-    # A snapshot load is dated by its audit time, not by RO creation time.
-    route_audit = store.routesheet_audit_timestamp
-    hour_audit = store.tech_hours_audit_timestamp
-    audited_orders = RepairOrder.query.filter(RepairOrder.store_id == store.id,
-        RepairOrder.audited.is_(True), RepairOrder.audit_source == "CDK",
-        RepairOrder.audit_timestamp >= datetime.combine(start, datetime.min.time()),
-        RepairOrder.audit_timestamp < datetime.combine(end + timedelta(days=1), datetime.min.time())).count()
-    booking_query = WorkLog.query.join(TeamMember).join(Team).filter(
-        Team.store_id == store.id, WorkLog.date.between(start, end))
-    bookings = booking_query.count()
-    cdk_bookings = booking_query.filter(WorkLog.notes.like("CDK RTH %")).count()
-    route_ok = bool(route_audit and start <= route_audit.date() <= end and audited_orders)
-    hours_ok = bool(hour_audit and start <= hour_audit.date() <= end and cdk_bookings)
-    metrics = DailyMetrics.query.filter(DailyMetrics.store_id == store.id,
-        DailyMetrics.date.between(start, min(end, today))).order_by(DailyMetrics.date.desc()).first()
-    metrics_ok = bool(metrics and all(finite(getattr(metrics, field)) for field in
-        ("labor_gross", "parts_gross", "sublet_gross", "total_gross", "cp_ros_mtd", "today_appts", "appt_7_day"))
-        and all(getattr(metrics, field) >= 0 for field in ("cp_ros_mtd", "today_appts", "appt_7_day"))
-        and math.isclose(metrics.total_gross, metrics.labor_gross + metrics.parts_gross + metrics.sublet_gross, abs_tol=.01))
-    if start == today.replace(day=1):
-        from blueprints.main import get_last_workday
-        metrics_ok = metrics_ok and metrics.date == get_last_workday(today)
     checks = [
         (bool(store.name.strip() and store.is_active and owner_count and info_ok and roster_identity_ok), bool(owner_count or members),
          ("Store access and bay counts on file. " if info_ok else "Confirm store access and bay counts. ") +
@@ -243,9 +225,6 @@ def setup_steps(store, month):
          f"V5 authority separately: {authorized} of {len(members)} verified for this month."),
         (schedule_ok, bool(shifts), f"{work_shifts} active technician work shifts · {len(covered)} of {len(members)} technicians have valid entries. Confirm the pattern and exceptions."),
         (forecast_ok and schedule_ok, bool(shared or forecast), "Saved planning forecast and shared inputs on file." if forecast_ok else "Save or refresh the monthly forecast after schedules are loaded."),
-        (route_ok, bool(route_audit or audited_orders), f"{audited_orders} CDK-audited ROs in the selected month."),
-        (hours_ok, bool(bookings or hour_audit), f"{bookings} Work Log entries · {cdk_bookings} with CDK import provenance in the selected month."),
-        (metrics_ok, bool(metrics), f"Latest metrics: {metrics.date:%b %d, %Y}." if metrics else "No MTD metrics saved for this period."),
     ]
     inputs = dict(people=roster_ok, dpo=planning_ok, schedule=schedule_ok)
     fingerprints = {}
@@ -262,10 +241,15 @@ def setup_steps(store, month):
     if not checks[2][0] or not checks[3][0]:
         checks[4] = (False, checks[4][1], "Validate Step 3 DPO and Step 4 schedules before saving the forecast.")
     complete = all(check[0] for check in checks)
-    checks.append((complete, any(check[0] for check in checks),
-                   "All operating setup checks passed. V5 DPO authorization and True Potential validation remain separate." if complete else "Resolve remaining operating setup checks. This is not a True Potential validation."))
+    closeout = {kind: closeout_status(store.id, month, kind, today) for kind in KINDS}
+    for kind in KINDS:
+        status, detail = closeout[kind]
+        checks.append((status == "complete", status == "review", detail))
+    checks.append((complete, any(check[0] for check in checks[:5]),
+                   "Operating plan ready. Complete the prior-month closeout when due; MI authority and True Potential remain separate." if complete else "Complete the operating plan before launch. Prior-month closeout is tracked separately."))
     return [dict(key=step[0], title=step[1], endpoint=step[2], capability=step[3],
-                 status="complete" if check[0] else "review" if check[1] else "pending", detail=check[2],
+                 status=closeout[step[0]][0] if step[0] in closeout else
+                        "complete" if check[0] else "review" if check[1] else "pending", detail=check[2],
                  input_valid=inputs.get(step[0], check[0]), fingerprint=fingerprints.get(step[0]))
             for step, check in zip(STEPS, checks)]
 
@@ -284,10 +268,8 @@ def step_url(key, month_key):
         return fallback
     if key == "forecast" and month < operating_today().replace(day=1):
         return fallback
-    if key in ("route", "hours") and month > operating_today().replace(day=1):
-        return fallback
-    if key == "metrics":
-        from blueprints.main import get_last_workday
-        if month != get_last_workday(operating_today()).replace(day=1):
+    if key in KINDS:
+        if operating_today() < closeout_period(month)[1]:
             return fallback
+        return url_for(step[2], kind=key, month=month_key)
     return url_for(step[2], setup=1, month=month_key)

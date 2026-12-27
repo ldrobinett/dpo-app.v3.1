@@ -91,9 +91,9 @@ def test_real_checklist_and_navigation(app):
     page = c.get("/manage/store-setup")
     assert page.status_code == 200
     text = page.get_data(as_text=True)
-    assert "3 of 9 steps complete" in text
-    names = ("Store Information &amp; Initial CSV", "Team Setup Review", "Daily Production Objectives Review", "Technician Schedules Review",
-             "Monthly Forecast", "Route Sheet", "Technician Hours", "MTD Metrics", "Setup Review")
+    assert "3 of 5 Steps Complete" in text
+    names = ("Initial Store Setup", "Technicians and Teams", "Daily Production Objectives", "Technician Work Schedules",
+             "Monthly Forecast", "Route Sheet", "Technician Hours", "Month-End Metrics", "Launch Review")
     checklist = text[text.index('class="card setup-checklist"'):]
     assert re.findall(r'<h2 class="h6 mb-0">([^<]+)</h2>', checklist) == list(names)
     for path in ("/manage/initial_setup", "/onboarding/team_upload", "/team_members", "/teams", "/asms",
@@ -200,7 +200,8 @@ def test_month_specific_readiness_does_not_count_other_store_or_month(app):
         ])
         db.session.commit()
         steps = {r["key"]: r["status"] for r in setup_steps(store, day)}
-        assert steps["schedule"] == steps["route"] == steps["hours"] == steps["metrics"] == "pending"
+        assert steps["schedule"] == "pending"
+        assert all(steps[k] in ("pending", "overdue") for k in ("route", "hours", "metrics"))
         assert steps["dpo"] == "complete"  # Planning presence is separate from authority.
 
 
@@ -495,7 +496,7 @@ def test_missing_tech_level_blocks_team_validation_without_fabricating_value(app
         step = next(s for s in setup_steps(db.session.get(ManagedStore, 1), selected) if s["key"] == "people")
         assert not step["input_valid"] and step["status"] == "review"
     review = c.get(f"/manage/store-setup/review-people?month={month(selected)}")
-    assert b"Missing level" in review.data and b"Validate &amp; Continue" not in review.data
+    assert b"Missing Level" in review.data and b"Validate &amp; Continue" not in review.data
 
 
 def test_initial_csv_replaces_ordinary_work_pattern_and_prefills_schedule_editor(app):
@@ -528,7 +529,7 @@ def test_initial_csv_replaces_ordinary_work_pattern_and_prefills_schedule_editor
         assert ScheduleEntry.query.filter_by(team_member_id=1, date=saturday).count() == 0
         assert ScheduleEntry.query.filter_by(team_member_id=2, date=monday).one().start_time == time(8)
     page = c.get(f"/manage/store-setup/review-schedules?month={month(selected)}")
-    assert b"Adjust schedule" in page.data
+    assert b"Adjust Schedule" in page.data
     editor = c.get(f"/generate_schedule?setup_step=schedule&month={month(selected)}&member=1&load_pattern=1")
     assert editor.status_code == 200 and b"Imported working days and shift times loaded" in editor.data
     html = editor.get_data(as_text=True)
@@ -603,7 +604,7 @@ def test_next_month_initial_dpo_historical_max_and_validated_forecast(app):
     # Navigation without month in the URL must retain the selected period.
     page = c.get("/manage/store-setup/review-dpo")
     assert selected.strftime("%B %Y").encode() in page.data
-    assert b"Initial DPO" in page.data and b"Historical DPO" in page.data and b"Not supplied" in page.data
+    assert b"Initial DPO" in page.data and b"Historical DPO" in page.data and b"Not Supplied" in page.data
     with app.app_context():
         assert db.session.get(TeamMember, 1).daily_production_objective == 12
         assert db.session.get(TeamMember, 1).team.name == "Updated Team"
@@ -642,6 +643,10 @@ def test_next_month_initial_dpo_historical_max_and_validated_forecast(app):
         assert TechnicianDPORecord.query.count() == 0
         steps = {r["key"]: r for r in setup_steps(db.session.get(ManagedStore, 1), selected)}
         assert steps["forecast"]["status"] == "complete"
+        assert steps["review"]["status"] == "complete"
+        from services.month_closeout import closeout_period
+        expected_status = "scheduled" if operating_today() < closeout_period(selected)[1] else "pending"
+        assert all(steps[k]["status"] == expected_status for k in ("route", "hours", "metrics"))
 
 
 def test_initial_roster_rejects_conflicting_dms_id_instead_of_silent_skip(app):
@@ -669,3 +674,150 @@ def test_setup_receipts_isolated_between_databases_with_same_store_id(app, monke
     with other.app_context():
         assert database_scope() != first_scope
         assert last_receipt(1, month(selected)) is None
+
+
+def closeout_upload(client, kind, data):
+    return client.post(f"/manage/store-setup/closeout/{kind}?month=2027-01", data={
+        "action": "preview", **data})
+
+
+def closeout_confirm(client, kind, preview):
+    return client.post(f"/manage/store-setup/closeout/{kind}?month=2027-01", data={
+        "action": "apply", "confirm": "yes", "preview_id": preview_id(preview)})
+
+
+def closeout_hours_csv(booked="31DEC26", tech="001", sold="8.50", actual="7.00"):
+    import csv
+    from services.tech_hours_download import CDK_HEADERS
+    stream = io.StringIO()
+    writer = csv.writer(stream)
+    writer.writerow(CDK_HEADERS)
+    row = [""] * len(CDK_HEADERS)
+    row[0], row[1], row[4], row[5], row[6], row[12], row[13] = "123", booked, tech, "1", "1", actual, sold
+    writer.writerow(row)
+    subtotal = [""] * len(CDK_HEADERS)
+    subtotal[4], subtotal[12], subtotal[13] = "***", actual, sold
+    writer.writerow(subtotal)
+    subtotal[4] = ""
+    writer.writerow(subtotal)
+    return dict(source_file=(io.BytesIO(stream.getvalue().encode()), "hours.csv"))
+
+
+def test_january_launch_closeout_dates_and_source_scope(app, monkeypatch):
+    from services import store_setup
+    from services.month_closeout import last_closeout
+    c = signed_in(app)
+    clock = date(2026, 12, 27)
+    monkeypatch.setattr(store_setup, "operating_today", lambda: clock)
+    page = c.get("/manage/store-setup").get_data(as_text=True)
+    assert "January Operating Plan" in page and "December Performance Closeout" in page
+    assert page.count('data-status="scheduled"') == 3
+    assert "December 31" in page and "January 1" in page
+    assert c.get("/manage/store-setup/closeout/route?month=2027-01").status_code == 302
+    assert closeout_upload(c, "hours", closeout_hours_csv()).status_code == 409
+    roster = c.get("/manage/store-setup/initial-roster?month=2027-01")
+    assert b"One roster CSV" not in roster.data
+    assert b"Initial Level" in c.get("/manage/store-setup/review-people?month=2027-01").data
+    assert b"Initial Work Schedule" in c.get("/manage/store-setup/review-schedules?month=2027-01").data
+    clock = date(2026, 12, 31)
+    with app.app_context():
+        db.session.add(RepairOrder(store_id=1, ro_number="123", status="WORKING", customer_name="Live customer"))
+        db.session.commit()
+    route = closeout_upload(c, "route", dict(source_file=(io.BytesIO(
+        b"RO,Status Code Desc,Customer,Tech,SA\n123,CLOSED,Private Name,001,A1\n"), "route.csv")))
+    assert route.status_code == 200 and b"Private Name" not in route.data
+    assert closeout_confirm(c, "route", route).status_code == 302
+    with app.app_context():
+        receipt = last_closeout(1, date(2027, 1, 1), "route")
+        assert receipt["timing"] == "Month-End" and receipt["period_end"] == "2026-12-31"
+        assert receipt["data"]["123"]["customer"] is None
+        assert receipt["data"]["123"]["status"] == "Closed"
+        assert RepairOrder.query.one().status == "WORKING"
+        assert last_closeout(2, date(2027, 1, 1), "route") is None
+    clock = date(2027, 1, 1)
+    wrong = closeout_upload(c, "hours", closeout_hours_csv(booked="01JAN27"))
+    assert b"outside the closeout period" in wrong.data and b'name="preview_id"' not in wrong.data
+    hours = closeout_upload(c, "hours", closeout_hours_csv())
+    assert b"1 Groups to Add" in hours.data
+    assert closeout_confirm(c, "hours", hours).status_code == 302
+    # An identical full source can be confirmed without duplicating bookings.
+    hours = closeout_upload(c, "hours", closeout_hours_csv())
+    assert b"1 Matched Groups" in hours.data
+    assert closeout_confirm(c, "hours", hours).status_code == 302
+    with app.app_context():
+        log = WorkLog.query.one()
+        assert log.date == date(2026, 12, 31) and log.flat_rate_hours == 8.5
+        assert last_closeout(1, date(2027, 1, 1), "hours")["timing"] == "Day-One"
+    clock = date(2027, 1, 2)
+    metrics = closeout_upload(c, "metrics", dict(labor_gross="125000.25", parts_gross="45000.00",
+        sublet_gross="-100.25", cp_ros_mtd="1500", source_reference="December DMS final gross"))
+    assert b"169,900.00" in metrics.data
+    assert closeout_confirm(c, "metrics", metrics).status_code == 302
+    with app.app_context():
+        receipt = last_closeout(1, date(2027, 1, 1), "metrics")
+        assert receipt["period_end"] == "2026-12-31" and receipt["timing"] == "Late"
+        assert receipt["data"]["total_gross"] == "169900.00"
+        assert receipt["name"] == "December DMS final gross"
+        final_metrics = DailyMetrics.query.one()
+        assert final_metrics.date == date(2026, 12, 31) and final_metrics.total_gross == 169900
+        assert final_metrics.today_appts is None and final_metrics.appt_7_day is None
+        from blueprints.main import get_daily_metrics
+        assert get_daily_metrics(1, final_metrics.date)["today_appts"] == 0
+        from mi_v5.models import Enterprise, ManagedStore as CanonicalStore, Department
+        from mi_v5.vertical_slice import load_store_period
+        enterprise = Enterprise(name="Test", enterprise_code="CLOSE", slug="closeout",
+                                country_code="US", default_timezone="America/Los_Angeles")
+        db.session.add(enterprise)
+        db.session.flush()
+        canonical = CanonicalStore(enterprise_id=enterprise.id, name="Store 1", store_code="STORE1",
+            slug="store-1", timezone="America/Los_Angeles", country_code="US",
+            external_reference="legacy_managed_store:1")
+        db.session.add(canonical)
+        db.session.flush()
+        db.session.add(Department(enterprise_id=enterprise.id, managed_store_id=canonical.id,
+            name="Service", code="SERVICE", department_type="service"))
+        db.session.commit()
+        evidence = load_store_period(db.engine.url.database, date(2026, 12, 1), date(2026, 12, 31), 1)
+        assert evidence.actual_frh == 8.5 and evidence.actual_mtd_gross == 169900
+        assert evidence.actual_mtd_gross_date == date(2026, 12, 31)
+        steps = {r["key"]: r["status"] for r in setup_steps(db.session.get(ManagedStore, 1), date(2027, 1, 1))}
+        assert all(steps[k] == "complete" for k in ("route", "hours", "metrics"))
+        assert last_closeout(1, date(2027, 2, 1), "metrics") is None
+        db.session.add(WorkLog(team_member_id=1, date=date(2026, 12, 10), ro_number="321", line_item="1", flat_rate_hours=2))
+        db.session.commit()
+        steps = {r["key"]: r["status"] for r in setup_steps(db.session.get(ManagedStore, 1), date(2027, 1, 1))}
+        assert steps["hours"] == "review"
+        final_metrics.total_gross = 1
+        db.session.commit()
+        steps = {r["key"]: r["status"] for r in setup_steps(db.session.get(ManagedStore, 1), date(2027, 1, 1))}
+        assert steps["metrics"] == "review"
+    assert b"3 of 3 Sources Confirmed" not in c.get("/manage/store-setup?month=2027-01").data
+
+
+def test_closeout_conflicts_and_scope(app, monkeypatch):
+    from services import store_setup
+    monkeypatch.setattr(store_setup, "operating_today", lambda: date(2027, 1, 1))
+    c = signed_in(app)
+    # Source omission on any day in the full reporting period is a discrepancy.
+    with app.app_context():
+        db.session.add(WorkLog(team_member_id=1, date=date(2026, 12, 2), ro_number="777", line_item="1",
+                               actual_time=1, flat_rate_hours=2))
+        db.session.commit()
+    page = closeout_upload(c, "hours", closeout_hours_csv())
+    assert b"Resolve discrepancies" in page.data and b"Confirm Closeout" not in page.data
+    assert b"777" in page.data
+    with app.app_context():
+        assert WorkLog.query.count() == 1
+        db.session.delete(WorkLog.query.one())
+        db.session.commit()
+    page = closeout_upload(c, "hours", closeout_hours_csv())
+    foreign = signed_in(app, 2)
+    with foreign.session_transaction() as session:
+        session["month_closeout_preview"] = preview_id(page)
+    assert closeout_confirm(foreign, "hours", page).status_code == 403
+    with app.app_context():
+        db.session.add(WorkLog(team_member_id=1, date=date(2026, 12, 31), ro_number="123", line_item="1",
+                               actual_time=1, flat_rate_hours=2))
+        db.session.commit()
+    assert closeout_confirm(c, "hours", page).status_code == 409
+    assert signed_in(app, 3).get("/manage/store-setup/closeout/route?month=2027-01").status_code == 403

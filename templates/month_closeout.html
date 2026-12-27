@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="workspace-page-header">
+    <div><h1>{{ title }} Closeout</h1><p class="workspace-page-date mb-0">{{ store.name }} · {{ start.strftime('%B %Y') }} Performance</p></div>
+</header>
+<div class="card mb-3"><div class="card-body">
+    <h2 class="h5">Reporting Period</h2>
+    <p class="mb-2"><strong>{{ start.strftime('%B %d') }} – {{ end.strftime('%B %d, %Y') }}</strong></p>
+    <p class="small text-muted mb-0">Use final source data through close of business {{ end.strftime('%B %d') }}, or submit before operations begin {{ month.strftime('%B') }} {{ month.day }}. Late submissions retain their actual receipt date.</p>
+    {% if receipt %}<hr><p class="text-success mb-1"><i class="fa-solid fa-circle-check"></i> {{ receipt.summary }}</p><p class="small text-muted mb-0">Received {{ receipt.received_on }} · {{ receipt.timing }} · {{ receipt.name }}. A new confirmed submission preserves the previous receipt.</p>{% endif %}
+</div></div>
+<div class="card mb-3"><div class="card-body">
+    {% if kind == 'route' %}<p>Upload the final CDK Route Sheet for the reporting period. The reviewed snapshot is retained as historical evidence without changing live repair orders. Customer details are not retained.</p>
+    {% elif kind == 'hours' %}<p>Upload the complete month's CDK technician-hours report. Totals and booked dates are checked against the Work Log. Only reviewed missing bookings are added; differences must be resolved before final confirmation.</p>
+    {% else %}<p>Enter final month-to-date totals from the source report. Confirmed totals are saved for the final reporting date and retained with their source reference. No upcoming-month metrics or appointments are created.</p>{% endif %}
+    <form method="post" enctype="multipart/form-data">
+        {{ form.hidden_tag() }}
+        {% if kind == 'metrics' %}
+        <div class="row g-3 mb-3">
+            {% for key, label in fields %}
+            <div class="col-md-6"><label class="form-label" for="{{ key }}">{{ label }}</label>
+                <input id="{{ key }}" name="{{ key }}" type="number" step="{{ '1' if key == 'cp_ros_mtd' else '.01' }}" {% if key == 'cp_ros_mtd' %}min="0"{% endif %} class="form-control" value="{{ review.data[key] if review else receipt.data[key] if receipt else '' }}" required></div>
+            {% endfor %}
+        </div>
+        <label class="form-label" for="source_reference">Source Report Reference</label>
+        <input class="form-control mb-3" id="source_reference" name="source_reference" type="text" maxlength="160" value="{{ review.name if review else receipt.name if receipt else '' }}" placeholder="Report name or accounting reference" required>
+        {% else %}
+        <label class="form-label" for="source_file">Final CDK Export</label>
+        <input class="form-control mb-3" type="file" name="source_file" id="source_file" accept=".csv,text/csv" required>
+        {% endif %}
+        <button class="btn btn-primary" name="action" value="preview">Review Source</button>
+    </form>
+</div></div>
+{% if review %}
+<div class="card"><div class="card-body">
+    <h2 class="h5">Source Review</h2>
+    <p><strong>{{ details.summary }}</strong><br><small class="text-muted">{{ review.name }}</small></p>
+    {% if kind == 'route' %}
+        <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Status</th><th>Repair Orders</th></tr></thead><tbody>{% for label, count in details.counts.items()|sort %}<tr><td>{{ label }}</td><td>{{ count }}</td></tr>{% endfor %}</tbody></table></div>
+        {% if details.warnings %}<p class="small text-warning-emphasis">{{ details.warnings }} orders have source warnings. Review the original report before confirmation.</p>{% endif %}
+        <details class="mb-3"><summary>Review Repair Order Details</summary>
+        <div class="table-responsive" style="max-height: 380px; overflow-y: auto"><table class="table table-sm"><thead><tr><th>RO</th><th>Status</th><th>Technician</th><th>Advisor</th><th>Promise</th><th>Source Notes</th></tr></thead><tbody>{% for number, row in review.data.items() %}<tr><td>{{ number }}</td><td>{{ row.status or 'Invalid' }}</td><td>{{ row.techs|default([])|join(', ') or '—' }}</td><td>{{ row.advisor or '—' }}</td><td>{{ row.promise or '—' }}</td><td>{{ row.issues|join(' ') }}</td></tr>{% endfor %}</tbody></table></div></details>
+        {% if details.invalid %}<p class="text-danger">Correct invalid RO rows: {{ details.invalid|join(', ') }}.</p>{% endif %}
+    {% elif kind == 'hours' %}
+        <p class="small">{{ details.counts.get('match', 0) }} Matched Groups · {{ details.counts.get('missing', 0) }} Groups to Add · {{ details.results|rejectattr('kind','in', ['match','missing'])|list|length }} Unresolved Groups</p>
+        <details class="mb-3"><summary>Review Technician Booking Groups</summary>
+        <div class="table-responsive" style="max-height: 380px; overflow-y: auto"><table class="table table-sm"><thead><tr><th>Booked Date</th><th>RO / Line</th><th>Technician</th><th>Source Sold / Actual</th><th>Work Log Sold / Actual</th><th>Status</th></tr></thead><tbody>{% for row in details.results %}<tr><td>{{ row.date }}</td><td>{{ row.ro }} / {{ row.line }}</td><td>{{ row.name or row.tech }}</td><td>{{ row.source.sold if row.source else '—' }} / {{ row.source.actual if row.source else '—' }}</td><td>{{ row.app.sold if row.app else '—' }} / {{ row.app.actual if row.app else '—' }}</td><td>{{ row.kind|replace('-', ' ')|title }}</td></tr>{% endfor %}</tbody></table></div></details>
+        {% if details.blocked %}<p class="text-warning-emphasis">Resolve discrepancies in the Work Log and review the full export again. No changes were applied.</p>
+        <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Booked Date</th><th>RO</th><th>Technician</th><th>Issue</th></tr></thead><tbody>{% for row in details.results if row.kind not in ('match', 'missing') %}<tr><td>{{ row.date }}</td><td>{{ row.ro }}</td><td>{{ row.name or row.tech }}</td><td>{{ row.issue }}</td></tr>{% endfor %}</tbody></table></div>
+        <a href="{{ url_for('worklog.work_logs') }}">Review Work Log</a>{% endif %}
+    {% else %}
+        {% if details.blocked %}<p class="text-danger">Multiple metrics records exist for the final reporting date. Resolve the duplicate records before confirmation.</p>{% endif %}
+        <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Metric</th><th>Previously Saved</th><th>Final Source</th></tr></thead><tbody>{% for key,label in fields %}<tr><td>{{ label }}</td><td>{{ details.existing[0][key] if details.existing|length == 1 and details.existing[0][key] is not none else '—' }}</td><td>{{ review.data[key] }}</td></tr>{% endfor %}</tbody></table></div>
+    {% endif %}
+    {% if not details.blocked %}
+    <form method="post">
+        {{ form.hidden_tag() }}
+        <input type="hidden" name="preview_id" value="{{ review.id }}">
+        <div class="form-check mb-3"><input class="form-check-input" type="checkbox" name="confirm" value="yes" id="confirm" required>
+            <label class="form-check-label" for="confirm">I confirm this source reflects the complete reporting period through close of business {{ end.strftime('%B %d, %Y') }} and have reviewed the values shown.</label></div>
+        <button class="btn btn-primary" name="action" value="apply">Confirm Closeout</button>
+    </form>
+    {% endif %}
+    <p class="small text-muted mt-3 mb-0">Confirmation preserves reviewed source evidence. It does not establish canonical performance, governed DPO authority, or True Potential.</p>
+</div></div>
+{% endif %}
+{% endblock %}

@@ -14,10 +14,13 @@ from utils.permissions import require_capability
 from services.store_setup import setup_steps, parse_month, operating_today, step_url, requested_setup_month
 from blueprints.setup_imports import register_setup_imports
 from blueprints.initial_setup import register_initial_setup
+from blueprints.month_closeout import register_month_closeout
+from services.month_closeout import closeout_period
 
 onboarding_bp = Blueprint('onboarding', __name__)
 register_setup_imports(onboarding_bp)
 register_initial_setup(onboarding_bp)
+register_month_closeout(onboarding_bp)
 
 
 @onboarding_bp.get("/manage/store-setup")
@@ -34,14 +37,17 @@ def store_setup():
     except ValueError as exc:
         abort(400, str(exc))
     steps = setup_steps(store, month)
-    from blueprints.main import get_last_workday
+    closeout_start, closeout_end = closeout_period(month)
     return render_template("store_setup.html", title="Store Setup", store=store,
                            steps=steps, month=month, month_key=month.strftime("%Y-%m"),
                            current_month=month >= operating_today().replace(day=1),
                            future_month=month > operating_today().replace(day=1),
                            next_month=(operating_today().replace(day=28) + timedelta(days=4)).replace(day=1).strftime("%Y-%m"),
-                           metrics_month=month == get_last_workday(operating_today()).replace(day=1),
-                           completed=sum(step["status"] == "complete" for step in steps))
+                           current_month_key=operating_today().strftime("%Y-%m"),
+                           closeout_start=closeout_start, closeout_end=closeout_end,
+                           closeout_open=operating_today() >= closeout_end,
+                           plan_completed=sum(step["status"] == "complete" for step in steps[:5]),
+                           closeout_completed=sum(step["status"] == "complete" for step in steps[5:8]))
 
 # ==========================================
 # 1. ADMIN & SETUP ROUTES
