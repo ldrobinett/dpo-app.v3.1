@@ -649,6 +649,11 @@ def test_next_month_initial_dpo_historical_max_and_validated_forecast(app):
         assert FinancialForecast.query.filter_by(store_id=1, year=selected.year, month=selected.month).one().expected_frh == expected
         assert FinancialForecast.query.filter_by(store_id=1, year=current.year, month=current.month).one().expected_frh == 99
         assert TechnicianDPORecord.query.count() == 0
+        from services.financial_period_evidence import revisions
+        calculation = revisions(1, selected, "forecast")[0].payload
+        assert calculation["planning_context"]["roster_source"]["sha256"]
+        assert calculation["planning_context"]["review_steps"]["dpo"]["fingerprint"]
+        assert len(calculation["work_rows"]) == len(work)
         steps = {r["key"]: r for r in setup_steps(db.session.get(ManagedStore, 1), selected)}
         assert steps["forecast"]["status"] == "complete"
         assert steps["review"]["status"] == "complete"
@@ -952,3 +957,120 @@ def test_quarter_change_compares_complete_quarters_across_year_boundary(app):
         db.session.commit()
         quarter = history_view(1, date(2027, 1, 2), period=date(2027, 3, 1))["selected_quarter"]
         assert quarter["quarter_change"] is None
+
+
+def test_final_operating_inputs_reconciled_and_revision_history(app, monkeypatch):
+    from decimal import Decimal
+    from services import store_setup
+    from services.financial_period_evidence import comparison_view, revisions
+    from models import FinancialForecast, StoreForecastInputs
+    period = date(2026, 12, 1)
+    clock = date(2026, 12, 30)
+    monkeypatch.setattr(store_setup, "operating_today", lambda: clock)
+    c = signed_in(app)
+    path = "/monthly_forecast/actual-inputs?period=2026-12"
+    assert c.get(path).status_code == 409
+    # Original forecast captured in its actual month using the live calculation.
+    import blueprints.finance as finance
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 12, 30)
+    monkeypatch.setattr(finance, "date", FixedDate)
+    with app.app_context():
+        db.session.add(ScheduleEntry(team_member_id=1, date=date(2026, 12, 31), schedule_type="WORK"))
+        db.session.commit()
+    values = dict(input_version="0", confirm_shared_inputs="yes", elr="140",
+                  parts_to_labor_ratio="1.1", labor_margin="45", parts_margin="35",
+                  other_ro_gross="75", unapplied_time_cost="25", wholesale_gross="0",
+                  parts_retail_gross="0", parts_inventory_adjust="0", parts_allowance="0", purchase_discounts="0")
+    assert c.post("/dashboard", data=values).status_code == 302
+    clock = date(2027, 1, 1)
+    hours = closeout_upload(c, "hours", closeout_hours_csv(sold="10.00"))
+    assert closeout_confirm(c, "hours", hours).status_code == 302
+    metrics = closeout_upload(c, "metrics", dict(labor_gross="800", parts_gross="600", sublet_gross="0",
+                                               cp_ros_mtd="10", source_reference="December financial statement"))
+    assert closeout_confirm(c, "metrics", metrics).status_code == 302
+    assert c.get(path).status_code == 200
+    assert signed_in(app, 2).get(path).status_code == 409
+    assert signed_in(app, 3).get(path).status_code == 403
+    assert c.get("/manage/store-setup/closeout/metrics?month=2027-01").status_code == 200
+    actual = dict(action="preview", source_reference="December final detail", sold_frh="999",
+                  labor_sales="1500", base_labor_gross="750", parts_sales="1500", base_parts_gross="600",
+                  other_ro_gross="100", unapplied_time_cost="50", wholesale_gross="0", parts_retail_gross="0",
+                  parts_inventory_adjust="0", parts_allowance="0", purchase_discounts="0")
+    def token(response):
+        assert response.status_code == 200
+        return re.search(r'name="review_token" value="([^"]+)"', response.get_data(as_text=True))[1]
+    def apply_actual(review):
+        return c.post(path, data=dict(action="apply", confirm="yes", review_token=token(review)))
+    partial = c.post(path, data=dict(actual, purchase_discounts=""))
+    assert b"Needs Review" in partial.data
+    assert apply_actual(partial).status_code == 302
+    with app.app_context():
+        v = comparison_view(1, period, clock)
+        assert v["actual_status"] == "needs_review" and v["coverage"] == 10
+        assert all(row["variance"] is None for row in v["rows"])
+        assert v["actual"]["basis"]["purchase_discounts"] is None
+    review = c.post(path, data=actual)
+    assert b"Reconciled" in review.data and b"11 of 11 Measures Available" in review.data
+    assert apply_actual(review).status_code == 302
+    assert apply_actual(review).status_code == 409
+    with app.app_context():
+        v = comparison_view(1, period, clock)
+        assert v["actual_status"] == "reconciled"
+        rows = {r["key"]:r for r in v["rows"]}
+        assert rows["sold_frh"]["actual"] == 10 and rows["sold_frh"]["variance"] == 2
+        assert rows["effective_labor_rate"]["actual"] == 150 and rows["effective_labor_rate"]["variance"] == 10
+        assert rows["labor_margin"]["actual"] == 50 and rows["labor_margin"]["variance"] == 5
+        assert rows["parts_to_labor_ratio"]["variance"] == Decimal("-0.1")
+        assert rows["unapplied_time_cost"]["variance"] == 25
+        assert len(revisions(1, period, 'actual')) == 2
+        assert len(revisions(1, period, 'forecast')) == 1
+        assert db.session.get(StoreForecastInputs, 1).version == 1
+        financial_gross = FinancialForecast.query.one().total_gross
+        assert financial_gross > 0
+    page = c.get("/monthly_forecast?period=2026-12")
+    assert page.status_code == 200 and b"11/11 Measures" in page.data and b"December final detail" in page.data
+    assert b"Final Source Basis" in page.data and b"Review Final Inputs" in page.data
+    assert b"Final operating inputs reconciled (11 of 11 measures)" in c.get("/manage/store-setup?month=2027-01").data
+    # Another report can be recorded, but a mismatch cannot be verified.
+    different = c.post(path, data=dict(actual, other_ro_gross="101"))
+    assert b"Needs Review" in different.data
+    assert apply_actual(different).status_code == 302
+    review = c.post(path, data=actual)
+    with app.app_context():
+        WorkLog.query.one().flat_rate_hours = 11
+        db.session.commit()
+        assert FinancialForecast.query.one().total_gross == financial_gross
+        v = comparison_view(1, period, clock)
+        assert v["actual_status"] == "source_changed"
+        assert all(row["variance"] is None for row in v["rows"])
+    assert apply_actual(review).status_code == 409
+
+
+def test_additive_local_evidence_upgrade_backs_up_existing_data(app):
+    import sqlite3
+    from pathlib import Path
+    from models import FinancialPeriodEvidence, FinancialForecast
+    from scripts.upgrade_local_forecast_history import install
+    with app.app_context():
+        db.session.add(FinancialForecast(store_id=1, year=2027, month=1, total_gross=1234))
+        db.session.commit()
+        path = Path(db.engine.url.database)
+        FinancialPeriodEvidence.__table__.drop(db.engine)
+        db.session.remove()
+    with pytest.raises(ValueError, match="Expected store not found"):
+        install(path, "wrong store")
+    assert not list(path.parent.glob("*.bak"))
+    install(path, "Store 1")
+    backups = list(path.parent.glob("*.bak"))
+    assert len(backups) == 1
+    with sqlite3.connect(backups[0]) as backup:
+        assert backup.execute("SELECT total_gross FROM financial_forecast").fetchone()[0] == 1234
+        assert not backup.execute("SELECT name FROM sqlite_master WHERE name='financial_period_evidence'").fetchone()
+    with app.app_context():
+        assert FinancialPeriodEvidence.query.count() == 0
+        assert FinancialForecast.query.one().total_gross == 1234
+    install(path, "Store 1")
+    assert len(list(path.parent.glob("*.bak"))) == 1

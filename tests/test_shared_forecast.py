@@ -264,3 +264,72 @@ def test_existing_fractional_assumptions_are_reviewed_not_mutated_on_get(app):
         assert row.values["other_ro_gross"] == 123.5
         assert row.values["labor_margin"] == 50.15
         assert FinancialForecast.query.one().total_gross == 1350
+
+
+def test_forecast_revisions_preserve_inputs_and_counted_shifts(app):
+    from models import FinancialPeriodEvidence
+    from services.financial_period_evidence import revisions, verified_payload, digest
+    from decimal import Decimal
+    c = client(app, 1)
+    period = date.today().replace(day=1)
+    assert c.post('/dashboard', data=inputs(other_ro_gross='100', unapplied_time_cost='-20')).status_code == 302
+    with app.app_context():
+        original = revisions(1, period, 'forecast')[0]
+        payload = verified_payload(original)
+        original_hash = original.payload_sha256
+        assert payload['inputs']['other_ro_gross'] == '100.0'
+        assert payload['inputs']['unapplied_time_cost'] == '-20.0'
+        assert payload['applied_inputs']['unapplied_time_cost'] == '20.0'
+        assert len(payload['work_rows']) == 1
+        assert Decimal(payload['work_rows'][0]['dpo']) == 10
+        assert Decimal(payload['results']['total_gross']) == 1430
+        assert payload['inputs']['wholesale_gross'] is None
+        assert payload['applied_inputs']['wholesale_gross'] == '0'
+        db.session.get(TeamMember, 1).daily_production_objective = 12
+        db.session.commit()
+    assert c.post('/dashboard', data=inputs(1, elr='160')).status_code == 302
+    with app.app_context():
+        records = revisions(1, period, 'forecast')
+        assert len(records) == 2 and records[0].payload_sha256 == original_hash
+        assert digest(records[0].payload) == original_hash
+        assert Decimal(records[1].payload['work_rows'][0]['dpo']) == 12
+        assert Decimal(records[1].payload['results']['total_gross']) == 1728
+    key = period.strftime('%Y-%m')
+    page = c.get('/monthly_forecast?period=' + key)
+    assert page.status_code == 200 and b'Original Forecast' in page.data and b'Revised Forecast' in page.data
+    assert b'Forecast Inputs &amp; Final Actuals' in page.data and b'$1,430.00' in page.data
+    page = c.get('/dashboard?saved_month=' + key + '&revision=2')
+    assert page.status_code == 200 and b'$1,728.00' in page.data
+    assert c.get('/monthly_forecast?period=' + key + '&revision=999').status_code == 400
+    assert client(app, 3).get('/monthly_forecast?period=' + key + '&revision=1').status_code == 400
+
+
+def test_legacy_result_preserved_without_inventing_historical_inputs(app):
+    from services.financial_period_evidence import revisions, comparison_view
+    period = date.today().replace(day=1)
+    with app.app_context():
+        db.session.add(FinancialForecast(store_id=1, year=period.year, month=period.month,
+                          total_gross=999, expected_frh=9))
+        db.session.commit()
+    c = client(app, 1)
+    assert c.post('/dashboard', data=inputs()).status_code == 302
+    with app.app_context():
+        records = revisions(1, period, 'forecast')
+        assert [r.payload['kind'] for r in records] == ['legacy_result', 'saved_calculation']
+        assert 'inputs' not in records[0].payload and records[0].payload['results']['total_gross'] == '999.0'
+        view = comparison_view(1, period, date.today())
+        assert view['selected'] == 2 and view['selected_label'] == 'First Captured Forecast'
+    page = c.get('/monthly_forecast?period=' + period.strftime('%Y-%m') + '&revision=1')
+    assert b'No assumptions have been reconstructed' in page.data
+
+
+def test_missing_evidence_schema_blocks_forecast_save_without_mutation(app):
+    from models import FinancialPeriodEvidence
+    with app.app_context():
+        FinancialPeriodEvidence.__table__.drop(db.engine)
+    c = client(app, 1)
+    assert c.get('/dashboard').status_code == 200
+    assert c.post('/dashboard', data=inputs()).status_code == 409
+    assert c.get('/monthly_forecast').status_code == 200
+    with app.app_context():
+        assert FinancialForecast.query.count() == 0 and StoreForecastInputs.query.count() == 0

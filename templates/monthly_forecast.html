@@ -32,7 +32,7 @@
 
     <section class="history-section" aria-label="Calendar year forecast quarters">
         <div class="history-section-heading">
-            <div><h2>{{ year }} Quarterly Outlook</h2><p>Saved forecast gross by calendar quarter</p></div>
+            <div><h2>{{ year }} Quarterly Outlook</h2><p>Latest saved forecast gross by calendar quarter</p></div>
         </div>
         <div class="history-quarter-grid">
             {% for q in quarters %}
@@ -48,8 +48,8 @@
 
     <section class="card history-panel history-section history-trend">
         <div class="history-section-heading">
-            <div><h2>12-Month Gross Trend</h2><p>{{ trend_span }} · Saved Forecasts and Confirmed Actuals</p></div>
-            <div class="history-chart-legend"><span><i class="history-legend-forecast"></i> Saved Forecast</span><span><i class="history-legend-actual"></i> Confirmed Actual</span></div>
+            <div><h2>12-Month Gross Trend</h2><p>{{ trend_span }} · Latest Saved Forecasts and Confirmed Actuals</p></div>
+            <div class="history-chart-legend"><span><i class="history-legend-forecast"></i> Latest Saved Forecast</span><span><i class="history-legend-actual"></i> Confirmed Actual</span></div>
         </div>
         {% if chart %}
         <div class="history-chart-scroll">
@@ -121,7 +121,7 @@
                 </tbody>
             </table>
         </div>
-        <p class="history-muted mt-3 mb-0">Variance compares actual and forecast only for months with both records. A forecast is an operating plan, not a budget or confirmed performance.</p>
+        <p class="history-muted mt-3 mb-0">The tracker compares confirmed actuals against the latest saved forecast for each matched month. Select a forecast version in the monthly detail to compare against the original plan. A forecast is an operating plan, not a budget or confirmed performance.</p>
     </section>
 
     {{ saved_detail(selected, true) }}

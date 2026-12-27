@@ -181,7 +181,7 @@ def trend_chart(months):
              for i in range(round((maximum - minimum) / step)+1)]
     labels = [dict(x=x(i), label=(m["period"].strftime("%b '%y") if i == 0 or m["period"].month == 1 else m["short_label"]), key=m["key"]) for i,m in enumerate(months)]
     series = []
-    for key, label in (("forecast_gross", "Saved Forecast"), ("actual_gross", "Confirmed Actual")):
+    for key, label in (("forecast_gross", "Latest Saved Forecast"), ("actual_gross", "Confirmed Actual")):
         points, segments, run = [], [], []
         for index, month in enumerate(months):
             value = month[key]

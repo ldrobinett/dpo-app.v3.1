@@ -60,6 +60,8 @@
         </div>
         <div class="forecast-summary-foot">Based on the selected month's technician DPOs, scheduled work shifts and financial assumptions, including monthly adjustments.{% if guided %} This is the operating forecast, not a verified True Potential determination.{% endif %}</div>
     </section>
+    {% if not evidence_installed %}<div class="alert alert-warning">Forecast history storage must be upgraded before saving. Existing monthly records are unchanged.</div>
+    {% elif saved_forecast and not forecast_inputs_captured %}<div class="alert alert-info">This month's earlier saved result has no recorded calculation inputs. Review and save to capture the first documented forecast; the earlier result will remain in history.</div>{% endif %}
     {% if not guided %}
     <ul class="nav nav-tabs forecast-tabs" id="dashboardTabs" role="tablist">
         <li class="nav-item" role="presentation"><button class="nav-link{% if not financial_form.errors %} active{% endif %}" id="kpi-tab" data-bs-toggle="tab" data-bs-target="#kpi-content" type="button" role="tab" aria-controls="kpi-content" aria-selected="{{ 'false' if financial_form.errors else 'true' }}">Financial KPIs</button></li>

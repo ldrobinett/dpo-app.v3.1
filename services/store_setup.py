@@ -42,7 +42,7 @@ STEP_ENDPOINTS = {
     "forecast": {"finance.dashboard", "finance.monthly_forecast"},
     "route": {"routesheet.cdk_audit_upload", "routesheet.view_sheet"},
     "hours": {"reconciliation.reconcile_logs", "worklog.work_logs", "worklog.new_work_log", "worklog.edit_work_log"},
-    "metrics": {"main.input_metrics"},
+    "metrics": {"main.input_metrics", "finance.final_operating_inputs"},
 }
 
 
@@ -244,6 +244,20 @@ def setup_steps(store, month):
     closeout = {kind: closeout_status(store.id, month, kind, today) for kind in KINDS}
     for kind in KINDS:
         status, detail = closeout[kind]
+        if kind == "metrics" and status == "complete":
+            from services.financial_period_evidence import evidence_ready, revisions, verified_payload, final_sources, actual_status
+            if evidence_ready():
+                prior, _ = closeout_period(month)
+                records = revisions(store.id, prior, "actual")
+                payload = verified_payload(records[-1]) if records else None
+                gross_source, hours_source = final_sources(store.id, prior, today)
+                state = actual_status(payload, gross_source, hours_source)
+                if state == "reconciled":
+                    detail += " Final operating inputs reconciled (11 of 11 measures)."
+                else:
+                    detail += " Final operating inputs still need review."
+            else:
+                detail += " Install the financial evidence upgrade to record final operating inputs."
         checks.append((status == "complete", status == "review", detail))
     checks.append((complete, any(check[0] for check in checks[:5]),
                    "Operating plan ready. Complete the prior-month closeout when due; MI authority and True Potential remain separate." if complete else "Complete the operating plan before launch. Prior-month closeout is tracked separately."))

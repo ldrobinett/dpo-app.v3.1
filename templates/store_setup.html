@@ -70,7 +70,7 @@
             {% elif step.key == 'forecast' %}
                 {% if current_month %}{{ link('finance.dashboard', 'Set Monthly Forecast', 'finance.view', next, {'setup': 1, 'month': month_key}) }}
                 {% else %}<span class="small text-muted">Past forecasts are read-only in guided setup.</span>{% endif %}
-                {{ link('finance.monthly_forecast', 'Saved Forecasts', 'finance.view') }}
+                {{ link('finance.monthly_forecast', 'Saved Forecasts', 'finance.view', false, {'period': month_key}) }}
             {% endif %}
             </div>
         </div>
@@ -88,6 +88,7 @@
             <p class="small text-muted mb-2">{{ step.detail }}</p>
             {% if closeout_open %}{{ link('onboarding.month_closeout', 'Review Closeout' if step.status == 'complete' else ('Enter Month-End Metrics' if step.key == 'metrics' else 'Review & Upload'), step.capability, step.status != 'complete', {'kind': step.key, 'month': month_key}) }}
             {% else %}<span class="small text-muted">Available {{ closeout_end.strftime('%B %d') }}</span>{% endif %}
+            {% if step.key == 'metrics' and step.status == 'complete' and can('manage.view') %}{{ link('finance.final_operating_inputs', 'Final Operating Inputs', 'finance.view', false, {'period': closeout_start.strftime('%Y-%m')}) }}{% endif %}
         </div>
     </section>
     {% endfor %}

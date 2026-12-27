@@ -292,6 +292,28 @@ class FinancialForecast(db.Model):
     date_updated = db.Column(db.Date, default=date.today)
 
 
+class FinancialPeriodEvidence(db.Model):
+    """Append-only, store/period-scoped forecast and actual calculation evidence."""
+    __tablename__ = "financial_period_evidence"
+    id = db.Column(db.Integer, primary_key=True)
+    store_id = db.Column(db.Integer, db.ForeignKey("managed_store.id"), nullable=False)
+    year = db.Column(db.Integer, nullable=False)
+    month = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(16), nullable=False)
+    revision = db.Column(db.Integer, nullable=False)
+    captured_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    actor_id = db.Column(db.Integer)  # Retained even if the legacy user is later removed.
+    payload = db.Column(db.JSON, nullable=False)
+    payload_sha256 = db.Column(db.String(64), nullable=False)
+    __table_args__ = (
+        db.UniqueConstraint("store_id", "year", "month", "kind", "revision",
+                            name="uq_financial_period_evidence_revision"),
+        db.CheckConstraint("month BETWEEN 1 AND 12", name="ck_financial_period_evidence_month"),
+        db.CheckConstraint("kind IN ('forecast', 'actual')", name="ck_financial_period_evidence_kind"),
+        db.CheckConstraint("revision >= 1", name="ck_financial_period_evidence_revision"),
+    )
+
+
 # ===================================================================
 # TEAM & STAFF MODELS
 # ===================================================================

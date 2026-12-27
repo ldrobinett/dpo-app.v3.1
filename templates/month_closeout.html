@@ -7,6 +7,7 @@
     <h2 class="h5">Reporting Period</h2>
     <p class="mb-2"><strong>{{ start.strftime('%B %d') }} – {{ end.strftime('%B %d, %Y') }}</strong></p>
     <p class="small text-muted mb-0">Use final source data through close of business {{ end.strftime('%B %d') }}, or submit before operations begin {{ month.strftime('%B') }} {{ month.day }}. Late submissions retain their actual receipt date.</p>
+    {% if kind == "metrics" and receipt and can("finance.view") %}<p class="mt-3 mb-0"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('finance.final_operating_inputs', period=start.strftime('%Y-%m')) }}">Review Final Operating Inputs</a></p>{% endif %}
     {% if receipt %}<hr><p class="text-success mb-1"><i class="fa-solid fa-circle-check"></i> {{ receipt.summary }}</p><p class="small text-muted mb-0">Received {{ receipt.received_on }} · {{ receipt.timing }} · {{ receipt.name }}. A new confirmed submission preserves the previous receipt.</p>{% endif %}
 </div></div>
 <div class="card mb-3"><div class="card-body">

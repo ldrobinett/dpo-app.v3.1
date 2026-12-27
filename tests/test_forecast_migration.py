@@ -62,6 +62,26 @@ def test_v5_migration_has_unique_head_and_preserves_v5_ancestry():
     config = Config()
     config.set_main_option('script_location', str(Path(__file__).resolve().parents[1] / 'migrations'))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ['b72d8f604a91']
+    assert scripts.get_heads() == ['d0c72b35f4a1']
+    assert scripts.get_revision('d0c72b35f4a1').down_revision == 'b72d8f604a91'
     assert scripts.get_revision('b72d8f604a91').down_revision == 'f1d8c9a4b672'
     assert 'a93ef4027b18' not in {rev.revision for rev in scripts.walk_revisions()}
+
+
+def test_evidence_migration_is_additive_idempotent_and_protects_revisions(conn):
+    import importlib
+    evidence = importlib.import_module("migrations.versions.d0c72b35f4a1_financial_period_evidence")
+    conn.exec_driver_sql("INSERT INTO financial_forecast VALUES (1, 1, 2026, 11, 900)")
+    migration.upgrade()
+    with patch.object(evidence, "op", Operations(MigrationContext.configure(conn))):
+        evidence.upgrade()
+        evidence.upgrade()
+        assert conn.exec_driver_sql("SELECT total_gross FROM financial_forecast").scalar() == 900
+        sql = ("INSERT INTO financial_period_evidence (store_id, year, month, kind, revision, captured_at, payload, payload_sha256) "
+               "VALUES (1, 2026, 11, 'forecast', 1, CURRENT_TIMESTAMP, '{}', 'hash')")
+        conn.exec_driver_sql(sql)
+        with pytest.raises(sa.exc.IntegrityError):
+            conn.exec_driver_sql(sql)
+        with pytest.raises(RuntimeError, match="Financial evidence exists"):
+            evidence.downgrade()
+        assert conn.exec_driver_sql("SELECT COUNT(*) FROM financial_period_evidence").scalar() == 1

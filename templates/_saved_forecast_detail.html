@@ -1,4 +1,5 @@
 {% from "_forecast_format.html" import money, number %}
+{% from "_financial_period_comparison.html" import comparison %}
 {% macro variance(value) -%}
     {%- if value is none -%}<span class="text-muted">—</span>
     {%- else -%}<span class="{% if value > 0 %}history-positive{% elif value < 0 %}history-negative{% endif %}">{{ '+' if value > 0 else '' }}{{ money(value) }}</span>
@@ -9,7 +10,7 @@
     <div class="history-section-heading">
         <div>
             <h2>{{ detail.label }} Forecast Detail</h2>
-            <p>Read-only monthly record{% if detail.forecast and detail.forecast.saved_on %} · Saved {{ detail.forecast.saved_on.strftime('%b %d, %Y') }}{% endif %}</p>
+            <p>Latest saved monthly result{% if detail.forecast and detail.forecast.saved_on %} · Saved {{ detail.forecast.saved_on.strftime('%b %d, %Y') }}{% endif %}</p>
         </div>
         {% if show_dashboard_link and detail.forecast %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('finance.dashboard', saved_month=detail.key) }}">View in Financial Dashboard</a>{% endif %}
     </div>
@@ -17,7 +18,7 @@
     <div class="forecast-summary history-detail-summary" aria-label="Saved forecast totals">
         <div class="forecast-summary-top">
             <div class="forecast-total">
-                <div class="forecast-metric-label">Saved Total Gross</div>
+                <div class="forecast-metric-label">Latest Saved Total Gross</div>
                 <div class="forecast-total-value">{{ money(detail.forecast.total_gross) }}</div>
             </div>
             <div class="forecast-summary-state"><span class="forecast-state forecast-state-saved"><i class="fa-solid fa-lock" aria-hidden="true"></i> Read-only Forecast</span></div>
@@ -42,7 +43,7 @@
                 {% if detail.forecast.work_days is not none %}<dt>Saved Work Days</dt><dd>{{ detail.forecast.work_days }}</dd>{% endif %}
                 <dt>Change vs. {{ detail.previous_month }}</dt><dd>{{ variance(detail.month_change) }}{% if detail.month_change_pct is not none %} <span class="history-muted">({{ '%+.1f'|format(detail.month_change_pct) }}%)</span>{% endif %}</dd>
             </dl>
-            <p class="history-muted mb-0">Original rate, margin and technician-level inputs were not retained in saved forecast records. The amounts above are the stored results, not a recalculation.</p>
+            <p class="history-muted mb-0">{% if not detail.evidence or not detail.evidence.choices %}Original rate, margin and technician-level inputs were not retained in earlier saved forecast records. {% endif %}The amounts above are the latest stored results, not a recalculation.</p>
             {% else %}<p class="history-muted mb-0">No saved forecast breakdown is available.</p>{% endif %}
         </div>
         <div class="card history-panel">
@@ -62,5 +63,6 @@
             {% endif %}
         </div>
     </div>
+    {% if detail.evidence %}{{ comparison(detail, show_dashboard_link) }}{% endif %}
 </section>
 {% endmacro %}
