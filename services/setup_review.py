@@ -7,10 +7,21 @@ from pathlib import Path
 from uuid import uuid4
 
 from flask import current_app
+from extensions import db
+
+
+def database_scope():
+    """Separate walkthrough/fresh databases even when Flask shares instance_path."""
+    url = db.engine.url
+    if url.get_backend_name() == "sqlite" and url.database and url.database != ":memory:":
+        identity = "sqlite:" + str(Path(url.database).resolve())
+    else:
+        identity = url.render_as_string(hide_password=True)
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
 
 
 def _receipt_dir(store_id, month_key):
-    return Path(current_app.instance_path) / "setup-roster-receipts" / str(store_id) / month_key
+    return Path(current_app.instance_path) / "setup-roster-receipts" / database_scope() / str(store_id) / month_key
 
 
 def last_receipt(store_id, month_key):
@@ -47,7 +58,7 @@ def write_receipt(review, identifier, counts):
 def _review_path(store_id, month_key, kind):
     if kind not in ("people", "dpo", "schedule"):
         raise ValueError("Invalid setup review step.")
-    return Path(current_app.instance_path) / "setup-review-state" / str(store_id) / month_key / (kind + ".json")
+    return Path(current_app.instance_path) / "setup-review-state" / database_scope() / str(store_id) / month_key / (kind + ".json")
 
 
 def evidence_fingerprint(receipt, kind, members, advisors, shifts):

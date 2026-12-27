@@ -11,7 +11,7 @@ from models import OnboardingTicket, User, FinancialInputs, StoreForecastInputs,
 from forms import OnboardingForm, StoreSettingsForm, BulkTeamUploadForm
 from utils.permissions import require_capability
 
-from services.store_setup import setup_steps, parse_month, operating_today, step_url
+from services.store_setup import setup_steps, parse_month, operating_today, step_url, requested_setup_month
 from blueprints.setup_imports import register_setup_imports
 from blueprints.initial_setup import register_initial_setup
 
@@ -30,14 +30,16 @@ def store_setup():
     if store is None:
         abort(403)
     try:
-        month = parse_month(request.args.get("month"))
+        month = requested_setup_month()
     except ValueError as exc:
         abort(400, str(exc))
     steps = setup_steps(store, month)
     from blueprints.main import get_last_workday
     return render_template("store_setup.html", title="Store Setup", store=store,
                            steps=steps, month=month, month_key=month.strftime("%Y-%m"),
-                           current_month=month == operating_today().replace(day=1),
+                           current_month=month >= operating_today().replace(day=1),
+                           future_month=month > operating_today().replace(day=1),
+                           next_month=(operating_today().replace(day=28) + timedelta(days=4)).replace(day=1).strftime("%Y-%m"),
                            metrics_month=month == get_last_workday(operating_today()).replace(day=1),
                            completed=sum(step["status"] == "complete" for step in steps))
 

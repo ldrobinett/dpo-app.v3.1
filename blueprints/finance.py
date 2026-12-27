@@ -111,16 +111,25 @@ def apply_financial_adjustments(forecast_data, user_inputs):
 @require_capability("finance.view")
 def dashboard():
     guided = request.args.get("setup") == "1"
+    forecast_ready = True
     if guided:
-        from services.store_setup import operating_today, parse_month, step_url
+        from services.store_setup import operating_today, requested_setup_month, step_url, setup_steps
         if not has_capability("onboarding.manage") or current_user.is_operator:
             abort(403)
         try:
-            selected_month = parse_month(request.args.get("month"))
+            selected_month = requested_setup_month()
         except ValueError as exc:
             abort(400, str(exc))
-        if selected_month != operating_today().replace(day=1):
-            abort(409, "The guided forecast is for the current operating month. Return to Store Setup.")
+        if selected_month < operating_today().replace(day=1):
+            abort(409, "Past forecasts are read-only in guided setup. Return to Store Setup.")
+        store = db.session.get(ManagedStore, current_user.store_id)
+        if not store or not store.is_active:
+            abort(403)
+        steps = {step["key"]: step for step in setup_steps(store, selected_month)}
+        forecast_ready = steps["dpo"]["status"] == "complete" and steps["schedule"]["status"] == "complete"
+        if request.method == "POST" and not forecast_ready:
+            flash("Validate DPO and schedules before saving the monthly forecast.", "warning")
+            return redirect(url_for("onboarding.store_setup", month=selected_month.strftime("%Y-%m")))
     default_forecast = {
     'labor_gross': Decimal('0.00'), 'parts_gross': Decimal('0.00'),
     'other_gross': Decimal('0.00'), 'total_gross': Decimal('0.00'),
@@ -195,13 +204,14 @@ def dashboard():
 
     # Timeframes
     today = operating_today() if guided else date.today()
-    start_of_month = today.replace(day=1)
-    _, days_in_month = calendar.monthrange(today.year, today.month)
-    end_of_month = today.replace(day=days_in_month)
-    current_month_name = today.strftime('%B')
-    current_year = today.year
+    start_of_month = selected_month if guided else today.replace(day=1)
+    _, days_in_month = calendar.monthrange(start_of_month.year, start_of_month.month)
+    end_of_month = start_of_month.replace(day=days_in_month)
+    current_month_name = start_of_month.strftime('%B')
+    current_year = start_of_month.year
 
-    start_of_week = today - timedelta(days=today.weekday())
+    week_anchor = max(today, start_of_month)
+    start_of_week = week_anchor - timedelta(days=week_anchor.weekday())
     end_of_week = start_of_week + timedelta(days=6)
     start_of_next_week = start_of_week + timedelta(days=7)
     end_of_next_week = start_of_next_week + timedelta(days=6)
@@ -289,15 +299,15 @@ def dashboard():
     # Save the forecast
     if saving:
         forecast_entry = FinancialForecast.query.filter_by(
-            month=today.month,
-            year=today.year,
+            month=start_of_month.month,
+            year=start_of_month.year,
             store_id=store_id
         ).first()
 
         if not forecast_entry:
             forecast_entry = FinancialForecast(
-                month=today.month,
-                year=today.year,
+                month=start_of_month.month,
+                year=start_of_month.year,
                 store_id=store_id
             )
             db.session.add(forecast_entry)
@@ -312,7 +322,7 @@ def dashboard():
         db.session.commit()
         flash('Shared store inputs and monthly forecast saved successfully!', 'success')
         if request.args.get("setup") == "1" and request.form.get("continue") == "yes":
-            return redirect(step_url("route", request.args.get("month")))
+            return redirect(step_url("route", start_of_month.strftime("%Y-%m")))
         return redirect(url_for('finance.dashboard', setup=request.args.get("setup"), month=request.args.get("month")))
 
     # --- MTD Member Data (Includes Avg Hrs/RO) ---
@@ -414,7 +424,9 @@ def dashboard():
                            team_members=members_dict,
                            # [NEW] Add month/year
                            current_month_name=current_month_name,
-                           current_year=current_year)
+                           current_year=current_year,
+                           forecast_ready=forecast_ready,
+                           forecast_month=start_of_month.strftime("%Y-%m"))
 
 
 @finance_bp.route("/monthly_forecast")

@@ -578,3 +578,94 @@ def test_initial_csv_dpo_update_does_not_modify_governed_record(app):
         saved = TechnicianDPORecord.query.one()
         assert saved.dpo_value == 8 and saved.authority_status == "verified"
         assert saved.calculation_inputs_json == '{"source": "reviewed"}' and saved.source_reference == "fixture"
+
+
+def test_next_month_initial_dpo_historical_max_and_validated_forecast(app):
+    from models import FinancialForecast
+    from services.store_setup import month_bounds
+    c = signed_in(app)
+    selected = upcoming_month()
+    source = INITIAL_HEADER + (
+        "Tech,One,001,Updated Team,A,600,0,Mon;Tue;Wed;Thu;Fri,7:00,16:00,12:00,13:00,,10\n"
+        "Tech,Initial Only,010,Updated Team,B,,,Tue;Wed;Thu;Fri;Sat,8:00,17:00,12:00,13:00,,9.5\n"
+        "Tech,Initial Higher,011,Updated Team,B,400,0,Mon;Tue;Wed;Thu;Fri,8:00,17:00,12:00,13:00,,11\n"
+    )
+    # A saved current-month schedule and forecast must not be overwritten.
+    current = operating_today().replace(day=1)
+    with app.app_context():
+        db.session.add(ScheduleEntry(team_member_id=1, date=current, schedule_type="WORK", start_time=time(6), end_time=time(15)))
+        db.session.add(FinancialForecast(store_id=1, year=current.year, month=current.month, expected_frh=99))
+        db.session.commit()
+    preview = initial_preview(c, source, selected)
+    assert b"Initial: 10.0" in preview.data and b"Historical: 12.0" in preview.data
+    assert b"Move existing DMS identity" in preview.data
+    assert initial_apply(c, preview, selected).status_code == 302
+    # Navigation without month in the URL must retain the selected period.
+    page = c.get("/manage/store-setup/review-dpo")
+    assert selected.strftime("%B %Y").encode() in page.data
+    assert b"Initial DPO" in page.data and b"Historical DPO" in page.data and b"Not supplied" in page.data
+    with app.app_context():
+        assert db.session.get(TeamMember, 1).daily_production_objective == 12
+        assert db.session.get(TeamMember, 1).team.name == "Updated Team"
+        assert TeamMember.query.filter_by(tech_number="010").one().daily_production_objective == 9.5
+        assert TeamMember.query.filter_by(tech_number="010").one().hist_frh_total is None
+        assert TeamMember.query.filter_by(tech_number="011").one().daily_production_objective == 11
+    finance = f"/dashboard?setup=1&month={month(selected)}"
+    values = dict(input_version="0", confirm_shared_inputs="yes", elr="150",
+                  parts_to_labor_ratio="1", labor_margin="50", parts_margin="40")
+    assert c.get(finance).status_code == 200
+    assert c.post(finance, data=values).status_code == 302
+    with app.app_context():
+        assert FinancialForecast.query.filter_by(year=selected.year, month=selected.month).count() == 0
+        # Simulate a missing DPO after import; Step 3 validates and restores it from source.
+        db.session.get(TeamMember, 1).daily_production_objective = None
+        db.session.commit()
+    for route in ("review-people", "review-dpo", "review-schedules"):
+        path = f"/manage/store-setup/{route}"
+        page = c.get(path)
+        fingerprint = re.search(r'name="fingerprint" value="([a-f0-9]+)"', page.get_data(as_text=True))[1]
+        assert c.post(path, data=dict(fingerprint=fingerprint, confirm="yes")).status_code == 302
+    with app.app_context():
+        start, end = month_bounds(selected)
+        work = ScheduleEntry.query.join(TeamMember).join(Team).filter(
+            Team.store_id == 1, ScheduleEntry.schedule_type == "WORK",
+            ScheduleEntry.date.between(start, end)).all()
+        expected = sum(s.team_member.daily_production_objective for s in work)
+        assert expected > 0 and db.session.get(TeamMember, 1).daily_production_objective == 12
+        assert ScheduleEntry.query.filter_by(team_member_id=1, date=current).one().start_time == time(6)
+    result = c.get(finance)
+    assert f"{expected:.2f} hrs".encode() in result.data
+    assert c.post(finance, data=values).status_code == 302
+    with app.app_context():
+        assert FinancialForecast.query.filter_by(store_id=1, year=selected.year, month=selected.month).one().expected_frh == expected
+        assert FinancialForecast.query.filter_by(store_id=1, year=current.year, month=current.month).one().expected_frh == 99
+        assert TechnicianDPORecord.query.count() == 0
+        steps = {r["key"]: r for r in setup_steps(db.session.get(ManagedStore, 1), selected)}
+        assert steps["forecast"]["status"] == "complete"
+
+
+def test_initial_roster_rejects_conflicting_dms_id_instead_of_silent_skip(app):
+    c = signed_in(app)
+    source = INITIAL_HEADER + "Tech,Other Person,001,Team 1,A,,,Mon;Tue;Wed;Thu;Fri,7:00,16:00,,,,10\n"
+    page = initial_preview(c, source)
+    assert b"conflicts with saved personnel identity" in page.data and b'name="preview_id"' not in page.data
+    with app.app_context():
+        assert db.session.get(TeamMember, 1).daily_production_objective == 8
+        assert ScheduleEntry.query.count() == 0
+
+
+def test_setup_receipts_isolated_between_databases_with_same_store_id(app, monkeypatch, tmp_path):
+    from services.setup_review import database_scope, last_receipt
+    c = signed_in(app)
+    selected = upcoming_month()
+    source = INITIAL_HEADER + "Tech,One,001,Team 1,A,,,Mon;Tue;Wed;Thu;Fri,7:00,16:00,,,,10\n"
+    assert initial_apply(c, initial_preview(c, source, selected), selected).status_code == 302
+    with app.app_context():
+        first_scope = database_scope()
+        assert last_receipt(1, month(selected)) is not None
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'other-test.sqlite'}")
+    other = create_app()
+    other.instance_path = app.instance_path
+    with other.app_context():
+        assert database_scope() != first_scope
+        assert last_receipt(1, month(selected)) is None

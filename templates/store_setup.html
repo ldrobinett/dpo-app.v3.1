@@ -13,6 +13,7 @@
         <div><label for="setup-month" class="form-label small mb-1">Operating month</label>
         <input type="month" class="form-control form-control-sm" id="setup-month" name="month" value="{{ month_key }}" required></div>
         <button class="btn btn-sm btn-outline-primary" type="submit">View month</button>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('onboarding.store_setup', month=next_month) }}">Set up next month</a>
     </form>
 </header>
 
@@ -65,13 +66,13 @@
                 {{ link('schedule.schedule_calendar', 'Calendar', 'schedule.manage', false, {'view': 'month', 'date': month.isoformat()}) }}
             {% elif step.key == 'forecast' %}
                 {% if current_month %}{{ link('finance.dashboard', 'Set Monthly Forecast', 'finance.view', next, {'setup': 1, 'month': month_key}) }}
-                {% else %}<span class="small text-muted">Forecast editing currently supports the current month only.</span>{% endif %}
+                {% else %}<span class="small text-muted">Past forecasts are read-only in guided setup.</span>{% endif %}
                 {{ link('finance.monthly_forecast', 'Saved forecasts', 'finance.view') }}
             {% elif step.key == 'route' %}
-                {{ link('routesheet.cdk_audit_upload', 'Load Route Sheet', 'routesheet.edit', next) }}
+                {% if not future_month %}{{ link('routesheet.cdk_audit_upload', 'Load Route Sheet', 'routesheet.edit', next) }}{% else %}<span class="small text-muted">Available when the selected month begins.</span>{% endif %}
                 {{ link('routesheet.view_sheet', 'View Route Sheet', 'routesheet.view') }}
             {% elif step.key == 'hours' %}
-                {{ link('reconciliation.reconcile_logs', 'Load Tech Hours', 'worklog.manage', next) }}
+                {% if not future_month %}{{ link('reconciliation.reconcile_logs', 'Load Tech Hours', 'worklog.manage', next) }}{% else %}<span class="small text-muted">Available when the selected month begins.</span>{% endif %}
                 {{ link('worklog.work_logs', 'Work Log', 'worklog.view') }}
             {% elif step.key == 'metrics' %}
                 {% if metrics_month %}{{ link('main.input_metrics', 'Enter MTD Metrics', 'manage.view', next, {'setup': 1, 'month': month_key}) }}

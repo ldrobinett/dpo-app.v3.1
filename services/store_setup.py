@@ -68,6 +68,22 @@ def parse_month(value):
         raise ValueError("Choose a valid operating month.") from None
 
 
+
+def requested_setup_month():
+    """Remember the selected month for this signed-in user and store."""
+    from flask import request, session
+    from flask_login import current_user
+    raw = request.args.get("month")
+    if raw is None:
+        saved = session.get("store_setup_period")
+        if (isinstance(saved, list) and len(saved) == 3 and
+                saved[:2] == [current_user.get_id(), current_user.store_id]):
+            raw = saved[2]
+    month = parse_month(raw)
+    session["store_setup_period"] = [current_user.get_id(), current_user.store_id, month.strftime("%Y-%m")]
+    return month
+
+
 def active_roster(store_id, *, lock=False):
     query = TeamMember.query.join(Team).filter(
         Team.store_id == store_id, TeamMember.retired_at.is_(None)
@@ -160,10 +176,18 @@ def setup_steps(store, month):
     levels = sum(bool((m.tech_level or "").strip()) for m in members)
     roster_ok = bool(roster_identity_ok and levels == len(members))
     authorized = governed_coverage(store.id, members, start, end)
+    receipt = last_receipt(store.id, month.strftime("%Y-%m"))
     planned = sum(finite(value) and value > 0 for member in members for value in
                   [member.calculated_dpo if member.dpo_calculation_mode == "calculated"
                    else member.daily_production_objective])
     planning_ok = bool(members and planned == len(members))
+    planning_matches = planning_ok
+    if receipt:
+        from services.initial_roster import review_dpo_values
+        source = {r["number"]: r for r in receipt["plan"] if r["kind"] == "TECH"}
+        targets = [review_dpo_values(member, source.get(str(member.tech_number or "").strip())) for member in members]
+        planning_ok = bool(members and all(t["recommended"] is not None and t["recommended"] > 0 for t in targets))
+        planning_matches = planning_ok and all(t["saved"] == t["recommended"] for t in targets)
     shifts = ScheduleEntry.query.join(TeamMember).join(Team).filter(
         Team.store_id == store.id, ScheduleEntry.date.between(start, end)).all()
     active_shifts = [s for s in shifts if s.team_member_id in member_ids]
@@ -180,7 +204,7 @@ def setup_steps(store, month):
                        all(finite(getattr(forecast, k)) for k in ("labor_gross", "parts_gross", "other_gross", "total_gross")))
     # For the current editable month, re-check that the saved planning FRH
     # still agrees with the existing forecast calculation, without changing it.
-    if forecast_ok and start == today.replace(day=1):
+    if forecast_ok and start >= today.replace(day=1):
         source_values = [(s.team_member.calculated_dpo if
                           s.team_member.dpo_calculation_mode == "calculated" else
                           s.team_member.daily_production_objective)
@@ -215,7 +239,7 @@ def setup_steps(store, month):
          ("Roster identities are populated. Review imported DPO and schedules below." if roster_identity_ok else "Load the initial roster CSV.")),
         (roster_ok, bool(team_count or members or advisors), f"{team_count} teams · {len(members)} active technicians · {len(advisors)} advisors. "
          f"{levels} of {len(members)} technician levels recorded. Unique DMS numbers and technician levels required."),
-        (planning_ok, bool(members), f"{planned} of {len(members)} technicians have positive planning DPOs. "
+        (planning_ok, bool(members), f"{planned} of {len(members)} technicians have positive saved planning DPOs. "
          f"V5 authority separately: {authorized} of {len(members)} verified for this month."),
         (schedule_ok, bool(shifts), f"{work_shifts} active technician work shifts · {len(covered)} of {len(members)} technicians have valid entries. Confirm the pattern and exceptions."),
         (forecast_ok and schedule_ok, bool(shared or forecast), "Saved planning forecast and shared inputs on file." if forecast_ok else "Save or refresh the monthly forecast after schedules are loaded."),
@@ -225,16 +249,18 @@ def setup_steps(store, month):
     ]
     inputs = dict(people=roster_ok, dpo=planning_ok, schedule=schedule_ok)
     fingerprints = {}
-    receipt = last_receipt(store.id, month.strftime("%Y-%m"))
     if receipt:
         for index, kind in enumerate(("people", "dpo", "schedule"), 1):
             fingerprint = evidence_fingerprint(receipt, kind, members, advisors, active_shifts)
             fingerprints[kind] = fingerprint
             ready, partial, detail = checks[index]
-            confirmed = ready and is_reviewed(store.id, month.strftime("%Y-%m"), kind, fingerprint)
+            confirmed = ready and (kind != "dpo" or planning_matches) and is_reviewed(store.id, month.strftime("%Y-%m"), kind, fingerprint)
             if ready and not confirmed:
                 detail += " Ready for manager validation."
             checks[index] = (confirmed, partial or ready, detail)
+    # Forecast only becomes complete when both inputs are validated.
+    if not checks[2][0] or not checks[3][0]:
+        checks[4] = (False, checks[4][1], "Validate Step 3 DPO and Step 4 schedules before saving the forecast.")
     complete = all(check[0] for check in checks)
     checks.append((complete, any(check[0] for check in checks),
                    "All operating setup checks passed. V5 DPO authorization and True Potential validation remain separate." if complete else "Resolve remaining operating setup checks. This is not a True Potential validation."))
@@ -256,7 +282,9 @@ def step_url(key, month_key):
         return fallback
     if key == "store" and not (can("teams.manage") and can("schedule.manage")):
         return fallback
-    if key == "forecast" and month != operating_today().replace(day=1):
+    if key == "forecast" and month < operating_today().replace(day=1):
+        return fallback
+    if key in ("route", "hours") and month > operating_today().replace(day=1):
         return fallback
     if key == "metrics":
         from blueprints.main import get_last_workday

@@ -117,11 +117,12 @@
                 <details class="mb-2">
                     <summary>{{ username }}: saved personal inputs</summary>
                     <dl>{% for field in input_fields %}<dt>{{ field|replace('_', ' ') }}</dt><dd>{{ candidate|attr(field) }}</dd>{% endfor %}</dl>
-                    <a href="{{ url_for('finance.dashboard', source=candidate.user_id) }}">Preview these values</a>
+                    <a href="{{ url_for('finance.dashboard', source=candidate.user_id, setup=request.args.get('setup'), month=forecast_month if request.args.get('setup') == '1' else None) }}">Preview these values</a>
                 </details>
                 {% endfor %}
                 {% endif %}
-                <form method="POST" action="{{ url_for('finance.dashboard', setup=request.args.get('setup'), month=request.args.get('month')) }}">
+                {% if request.args.get('setup') == '1' and not forecast_ready %}<div class="alert alert-warning">Validate Step 3 DPO and Step 4 schedules before saving. <a href="{{ url_for('onboarding.store_setup', month=forecast_month) }}">Return to Store Setup</a></div>{% endif %}
+                <form method="POST" action="{{ url_for('finance.dashboard', setup=request.args.get('setup'), month=forecast_month if request.args.get('setup') == '1' else None) }}">
                     {{ financial_form.hidden_tag() }}
                     <input type="hidden" name="input_version" value="{{ input_version }}">
                     {% for field, errors in financial_form.errors.items() %}
@@ -185,8 +186,8 @@
                     </fieldset>
 
                     <div class="form-group mt-4">
-                        <button type="submit" class="btn btn-primary">Save Financial Inputs</button>
-                        {% if request.args.get("setup") == "1" %}<button type="submit" name="continue" value="yes" class="btn btn-outline-primary">Save &amp; Continue</button>{% endif %}
+                        <button type="submit" class="btn btn-primary" {% if not forecast_ready %}disabled{% endif %}>Save Financial Inputs</button>
+                        {% if request.args.get("setup") == "1" %}<button type="submit" name="continue" value="yes" class="btn btn-outline-primary" {% if not forecast_ready %}disabled{% endif %}>Save &amp; Continue</button>{% endif %}
                     </div>
                 </form>
             </div>

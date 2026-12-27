@@ -17,7 +17,7 @@ from extensions import db
 from models import ManagedStore, ScheduleEntry
 from services.setup_csv import (DPO_FIELDS, SCHEDULE_FIELDS, apply_schedule_plan,
                                 dpo_plan, read_csv, schedule_plan)
-from services.store_setup import active_roster, month_bounds, operating_today, parse_month, step_url
+from services.store_setup import active_roster, month_bounds, operating_today, parse_month, step_url, requested_setup_month
 from utils.permissions import require_capability
 
 
@@ -32,7 +32,7 @@ def _store():
 
 def _period():
     try:
-        return parse_month(request.args.get("month"))
+        return requested_setup_month()
     except ValueError as exc:
         abort(400, str(exc))
 

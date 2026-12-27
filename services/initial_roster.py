@@ -8,6 +8,7 @@ import csv
 import io
 import math
 from collections import defaultdict
+import re
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import inspect
@@ -69,12 +70,65 @@ def _planning(row):
             raise ValueError("Ten-week days off must be between 0 and 49.")
     else:
         days = None
-    # Keep the existing onboarding calculation and rounding unchanged.
     calculated = round(hours / (50 - days), 1) if hours is not None else None
-    explicit = _number(row["DPO"], "Planning DPO", positive=True) if row["DPO"] else None
-    return dict(value=explicit if explicit is not None else calculated,
-                hours=hours, days_off=days, calculated=calculated,
-                source="CSV DPO" if explicit is not None else "10-week FRH / productive days" if calculated is not None else "Missing")
+    explicit = _number(row["DPO"], "Initial DPO", positive=True) if row["DPO"] else None
+    return dict(initial=explicit, hours=hours, days_off=days, calculated=calculated)
+
+
+def historical_dpo(inputs):
+    """Ten-week actual output per available day, not a lifted planning target.
+
+    The legacy model has 80 FRH / 10 days defaults, which are not actual history.
+    Only complete ten-week inputs (50 weekdays, with explicit time off) qualify.
+    """
+    if not inputs or inputs.get("hist_days_in_period") != 50:
+        return None
+    hours = inputs.get("hist_frh_total")
+    off = inputs.get("hist_vacation_days")
+    training = inputs.get("hist_training_days")
+    if hours is None or off is None or training is None:
+        return None
+    if not all(math.isfinite(v) and v >= 0 for v in (hours, off, training)) or off + training >= 50:
+        return None
+    return round(hours / (50 - off - training), 1)
+
+
+def proposed_dpo(initial, historical):
+    candidates = [v for v in (initial, historical) if v is not None and math.isfinite(v) and v > 0]
+    return max(candidates) if candidates else None
+
+
+def initial_from_source(source):
+    if not source or not source.get("dpo"):
+        return None
+    dpo = source["dpo"]
+    # Older receipts recorded the explicit DPO in value/source.
+    return dpo.get("initial", dpo.get("value") if dpo.get("source") == "CSV DPO" else None)
+
+
+def member_history(member):
+    return {key: getattr(member, key) for key in (
+        "hist_frh_total", "hist_days_in_period", "hist_vacation_days", "hist_training_days")}
+
+
+def review_dpo_values(member, source):
+    initial = initial_from_source(source)
+    historical = historical_dpo(member_history(member))
+    recommended = proposed_dpo(initial, historical)
+    saved = planning_value(member)
+    # A technician with no initial or historical source can still receive an
+    # individually entered planning objective, explicitly reviewed by the leader.
+    if recommended is None and saved is not None and saved > 0:
+        recommended = saved
+    return dict(initial=initial, historical=historical, recommended=recommended, saved=saved)
+
+
+def _same_person(saved_name, supplied_name):
+    # Accept harmless case, extra whitespace, punctuation and Last, First order,
+    # but never silently attach a new person's plan to a reused DMS number.
+    def tokens(name):
+        return sorted(re.findall(r"\w+", name.casefold()))
+    return tokens(saved_name) == tokens(supplied_name)
 
 
 def _pattern(row):
@@ -166,14 +220,17 @@ def roster_plan(store_id, rows, month, *, lock=False):
                 dpo, pattern = None, None
             else:
                 dpo, pattern = _planning(row), _pattern(row)
-            identity_matches = old is None or (old.name == name and old.team.name == team and
-                (kind != "TECH" or (old.retired_at.date() if old.retired_at else None) == retired))
             retired_existing = kind == "TECH" and old and old.retired_at is not None
-            can_initialize = kind == "TECH" and not retired and not retired_existing and identity_matches
+            if old and (not _same_person(old.name, name) or
+                    (kind == "TECH" and (old.retired_at.date() if old.retired_at else None) != retired)):
+                raise ValueError(f"DMS number {number} conflicts with saved personnel identity ({old.name}). "
+                                 "Review the individual roster record before uploading. No rows are saved.")
+            can_initialize = kind == "TECH" and not retired and not retired_existing
+            set_team = bool(old and old.team.name != team)
+            identity_status = "Add" if not old else "Update team" if set_team else "Existing"
             warnings = []
-            identity_status = "Add" if not old else "Existing" if identity_matches else "Retained — review identity"
-            if not identity_matches:
-                warnings.append("Existing person differs from the CSV. Existing identity was retained; review individually.")
+            if set_team:
+                warnings.append(f"Move existing DMS identity from {old.team.name} to {team}; prior record ID is retained.")
             old_level = (old.tech_level or "").strip() if old and kind == "TECH" else ""
             set_level = bool(can_initialize and row["Level"] and old_level != row["Level"])
             if kind == "TECH":
@@ -193,24 +250,30 @@ def roster_plan(store_id, rows, month, *, lock=False):
                        if old and kind == "TECH" else None)
             if history and any(isinstance(v, float) and not math.isfinite(v) for v in history.values()):
                 raise ValueError("Existing planning inputs are invalid; correct them individually first.")
-            # Blank historical inputs do not erase existing evidence. Explicit
-            # positive DPO wins; otherwise materialize the CSV's calculated value.
+            # Blank ten-week fields mean no new history, not 0 and not a failure.
+            # Use the higher of the supplied initial and valid historical DPO.
             target_inputs = {}
             dpo_action = "Missing" if kind == "TECH" else None
+            if kind == "TECH":
+                historical = dpo["calculated"] if dpo["hours"] is not None else historical_dpo(history)
+                chosen = proposed_dpo(dpo["initial"], historical)
+                source_label = ("Initial DPO" if chosen == dpo["initial"] else "Historical DPO") if chosen is not None else "Missing"
+                dpo.update(value=chosen, historical=historical, source=source_label)
             if can_initialize:
+                if dpo["hours"] is not None:
+                    target_inputs.update(hist_frh_total=dpo["hours"], hist_days_in_period=50,
+                        hist_vacation_days=dpo["days_off"], hist_training_days=0, expected_lift_percent=100)
                 if dpo["value"] is not None:
                     target_inputs.update(daily_production_objective=dpo["value"], dpo_calculation_mode="manual")
-                    if dpo["hours"] is not None:
-                        target_inputs.update(hist_frh_total=dpo["hours"], hist_days_in_period=50,
-                            hist_vacation_days=dpo["days_off"], hist_training_days=0, expected_lift_percent=100)
+                if target_inputs:
                     dpo_action = ("Initialize" if old is None or old_dpo is None else
                         "Update" if any(history[k] != v for k, v in target_inputs.items()) else "Existing")
                     if dpo_action == "Update":
                         warnings.append("Saved operational planning inputs will be updated from the CSV.")
                     if old and old.id in governed_ids:
                         warnings.append("V5 governed DPO records remain unchanged; this updates operational planning only.")
-                if dpo["value"] is None or dpo["value"] <= 0:
-                    warnings.append("No positive planning DPO in the CSV. Review the technician's input.")
+                if dpo["value"] is None:
+                    warnings.append("No positive planning DPO in the CSV or ten-week history. Review the technician's input.")
                 if not pattern:
                     warnings.append("No working pattern supplied. Review schedules individually.")
             old_shifts = existing[old.id] if old and kind == "TECH" else []
@@ -252,7 +315,7 @@ def roster_plan(store_id, rows, month, *, lock=False):
                 existing_identity=dict(name=old.name, team=old.team.name,
                     level=old.tech_level if kind == "TECH" else None,
                     retired=old.retired_at.isoformat() if kind == "TECH" and old.retired_at else None) if old else None,
-                identity_status=identity_status, previous_level=old_level, set_level=set_level,
+                identity_status=identity_status, set_team=set_team, previous_level=old_level, set_level=set_level,
                 dpo=dpo, previous_dpo=old_dpo, previous_inputs=history,
                 governed=bool(old and kind == "TECH" and old.id in governed_ids), dpo_action=dpo_action,
                 target_inputs=target_inputs,
@@ -265,14 +328,16 @@ def roster_plan(store_id, rows, month, *, lock=False):
 def apply_roster_plan(store_id, plan, sha256):
     """Apply the reviewed roster, planning DPO and work pattern in one transaction."""
     teams = {team.name: team for team in Team.query.filter_by(store_id=store_id)}
-    counts = dict(people=0, levels=0, dpos=0, shifts=0, updated_shifts=0, removed_shifts=0, protected=0, review=0)
+    counts = dict(people=0, levels=0, dpos=0, shifts=0, updated_shifts=0, removed_shifts=0, protected=0, review=0, teams_changed=0)
+    applied = []
     for row in plan:
         kind = row["kind"]
-        if row["member_id"] is None:
+        if row["member_id"] is None or row["set_team"]:
             if row["team"] not in teams:
                 teams[row["team"]] = Team(name=row["team"], store_id=store_id)
                 db.session.add(teams[row["team"]])
             team = teams[row["team"]]
+        if row["member_id"] is None:
             if kind == "ASM":
                 db.session.add(ASM(name=row["name"], asm_number=row["number"], team=team, store_id=store_id))
                 counts["people"] += 1
@@ -284,10 +349,18 @@ def apply_roster_plan(store_id, plan, sha256):
             db.session.add(member)
             counts["people"] += 1
         elif kind == "ASM":
+            if row["set_team"]:
+                db.session.get(ASM, row["member_id"]).team = team
+                counts["teams_changed"] += 1
             counts["review"] += bool(row["warnings"])
             continue
         else:
             member = db.session.get(TeamMember, row["member_id"])
+            if row["set_team"]:
+                member.team = team
+                counts["teams_changed"] += 1
+        if not row["retired"]:
+            applied.append((member, row))
         if row["set_level"]:
             member.tech_level = row["level"]
             counts["levels"] += 1
@@ -320,4 +393,28 @@ def apply_roster_plan(store_id, plan, sha256):
                 entry.notes = "\n".join(filter(None, (entry.notes, tag)))
                 counts["updated_shifts"] += 1
         counts["review"] += bool(row["warnings"])
+    # Flush, then verify the database-backed values before claiming success.
+    db.session.flush()
+    counts.update(technicians=len(applied), dpo_covered=0, schedule_covered=0, work_entries=0)
+    for member, row in applied:
+        db.session.refresh(member)
+        saved_dpo = planning_value(member)
+        if row["dpo"]["value"] is not None and saved_dpo != row["dpo"]["value"]:
+            raise ValueError(f"Could not verify saved DPO for {row['number']}. No rows saved.")
+        counts["dpo_covered"] += bool(saved_dpo is not None and saved_dpo > 0)
+        saved = {entry.date.isoformat(): entry for entry in ScheduleEntry.query.filter_by(team_member_id=member.id)}
+        verified_work = 0
+        for proposed in row["shifts"]:
+            entry = saved.get(proposed["date"])
+            action = proposed["action"]
+            if action == "Remove":
+                if entry and entry.schedule_type == "WORK":
+                    raise ValueError(f"Could not verify removed shift for {row['number']}. No rows saved.")
+            elif action != "Protected":
+                if not entry or entry.schedule_type != proposed["kind"] or _snapshot(entry)["times"] != proposed["times"]:
+                    raise ValueError(f"Could not verify saved shift for {row['number']}. No rows saved.")
+            if entry and entry.schedule_type == "WORK":
+                verified_work += 1
+        counts["schedule_covered"] += bool(verified_work)
+        counts["work_entries"] += verified_work
     return counts

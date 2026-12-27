@@ -12,10 +12,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from extensions import db
 from models import ASM, ScheduleEntry, Team, TeamMember
 from services.initial_roster import (FIELDS, WEEKDAYS, apply_roster_plan, planning_value,
-                                     read_roster_csv, roster_plan)
+                                     read_roster_csv, roster_plan, review_dpo_values, initial_from_source)
 from services.store_setup import active_roster, governed_coverage, month_bounds, operating_today, setup_steps, valid_shift, step_url
 from utils.permissions import require_capability
-from services.setup_review import last_receipt, write_receipt, record_review
+from services.setup_review import last_receipt, write_receipt, record_review, database_scope
 
 
 def _template_rows(store, month):
@@ -23,6 +23,8 @@ def _template_rows(store, month):
     start, end = month_bounds(month)
     members = TeamMember.query.join(Team).filter(Team.store_id == store.id).order_by(TeamMember.name).all()
     advisors = ASM.query.filter_by(store_id=store.id).order_by(ASM.name).all()
+    receipt = last_receipt(store.id, month.strftime("%Y-%m"))
+    source = {r["number"]: r for r in receipt["plan"] if r["kind"] == "TECH"} if receipt else {}
     rows = []
     for m in advisors:
         if m.team.store_id == store.id:
@@ -45,7 +47,7 @@ def _template_rows(store, month):
             hours = days_off = ""
         rows.append(("Tech", m.name, m.tech_number, m.team.name, m.tech_level or "", hours,
                      days_off, days, *times, m.retired_at.date().isoformat() if m.retired_at else "",
-                     planning_value(m) if not m.retired_at else ""))
+                     (initial_from_source(source[str(m.tech_number or "").strip()]) if str(m.tech_number or "").strip() in source else planning_value(m)) if not m.retired_at else ""))
     return rows
 
 
@@ -80,7 +82,8 @@ def register_initial_setup(blueprint):
                 except FileNotFoundError:
                     abort(409, "Preview no longer exists. Upload again.")
                 if (review["store_id"] != store.id or review["user_id"] != current_user.get_id()
-                        or review["kind"] != "initial" or review["month"] != month_key):
+                        or review["kind"] != "initial" or review["month"] != month_key
+                        or review.get("database_scope") != database_scope()):
                     abort(403)
                 if request.form.get("confirm") != "yes":
                     abort(400, "Explicit review confirmation is required.")
@@ -106,10 +109,17 @@ def register_initial_setup(blueprint):
                     flash("Roster data was saved, but its local source receipt could not be written.", "warning")
                 _path(identifier).unlink(missing_ok=True)
                 session.pop("setup_initial_preview", None)
-                flash(f"Initial roster applied: {counts['people']} people added, "
-                      f"{counts['levels']} technician levels recorded, {counts['dpos']} planning DPOs saved, {counts['shifts']} schedule entries added, "
-                      f"{counts['updated_shifts']} updated, {counts['removed_shifts']} removed, "
-                      f"{counts['protected']} exceptions protected. Past dates and V5 DPO authority were unchanged.", "success")
+                flash(f"Initial roster applied for {month:%B %Y}: {counts['dpo_covered']} of {counts['technicians']} "
+                      f"CSV technicians have a saved planning DPO; {counts['schedule_covered']} have "
+                      f"{counts['work_entries']} verified work shifts in the selected month. "
+                      f"{counts['people']} people added, {counts['teams_changed']} team assignments updated; "
+                      f"{counts['shifts']} schedule entries added, {counts['updated_shifts']} updated, "
+                      f"{counts['removed_shifts']} removed, {counts['protected']} exceptions protected.", "success")
+                if counts["dpo_covered"] != counts["technicians"] or counts["schedule_covered"] != counts["technicians"]:
+                    flash("Some CSV technicians do not have a positive DPO or work schedule. Review the missing inputs before forecasting.", "warning")
+                omitted = len(active_roster(store.id)) - counts["technicians"]
+                if omitted > 0:
+                    flash(f"{omitted} existing active technicians were not in the CSV. Review their employment status or include them in the roster; no one was automatically retired.", "warning")
                 return redirect(url_for("onboarding.review_people", month=month_key))
             previous = session.pop("setup_initial_preview", None)
             if previous:
@@ -122,7 +132,8 @@ def register_initial_setup(blueprint):
                 rows = read_roster_csv(raw)
                 plan = roster_plan(store.id, rows, month)
                 review = dict(kind="initial", store_id=store.id, user_id=current_user.get_id(),
-                              month=month_key, rows=rows, plan=plan, sha256=hashlib.sha256(raw).hexdigest())
+                              month=month_key, rows=rows, plan=plan, sha256=hashlib.sha256(raw).hexdigest(),
+                              database_scope=database_scope())
                 identifier = _save_review("initial", review)
             except (ValueError, csv.Error) as exc:
                 review, identifier = None, None
@@ -136,7 +147,13 @@ def register_initial_setup(blueprint):
         month = _period()
         month_key = month.strftime("%Y-%m")
         start, end = month_bounds(month)
-        members = active_roster(store.id)
+        locking_dpo = request.method == "POST" and kind == "dpo"
+        if locking_dpo:
+            if db.engine.dialect.name == "sqlite":
+                db.session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            from models import ManagedStore
+            ManagedStore.query.filter_by(id=store.id).with_for_update().one()
+        members = active_roster(store.id, lock=locking_dpo)
         advisors = ASM.query.filter_by(store_id=store.id).order_by(ASM.name).all()
         receipt = last_receipt(store.id, month_key)
         source = {(r["kind"], r["number"]): r for r in receipt["plan"]} if receipt else {}
@@ -153,7 +170,8 @@ def register_initial_setup(blueprint):
             exceptions = Counter(row.schedule_type for row in records if row.schedule_type != "WORK")
             patterns = sorted({f"{s.start_time:%H:%M}–{s.end_time:%H:%M}" if s.start_time and s.end_time else "Missing times" for s in work})
             duplicate = len({s.date for s in records}) != len(records)
-            planned = planning_value(m)
+            dpo_values = review_dpo_values(m, person_source)
+            planned = dpo_values["saved"]
             shift_by_date = {s.date.isoformat(): s for s in records}
             differences = set()
             if person_source and person_source["pattern"]:
@@ -179,9 +197,9 @@ def register_initial_setup(blueprint):
                         if saved.date.isoformat() >= first_source and saved.date.weekday() not in pattern["days"]:
                             differences.add(saved.date.isoformat())
             identity_diff = bool(person_source and (
-                person_source["name"] != m.name or person_source["team"] != m.team.name))
+                person_source["name"].casefold() != m.name.casefold() or person_source["team"] != m.team.name))
             level_diff = bool(person_source and person_source["level"] != (m.tech_level or "").strip())
-            rows.append(dict(member=m, source=person_source, dpo=planned, source_diff=len(differences),
+            rows.append(dict(member=m, source=person_source, dpo=planned, dpo_values=dpo_values, source_diff=len(differences),
                 identity_diff=identity_diff, level_diff=level_diff,
                 dpo_valid=planned is not None and planned > 0,
                 work=len(work), exceptions=dict(exceptions), patterns=patterns,
@@ -199,7 +217,25 @@ def register_initial_setup(blueprint):
             if request.form.get("fingerprint") != step["fingerprint"]:
                 abort(409, "Inputs changed since review. Reload and check them again.")
             try:
+                if kind == "dpo":
+                    # The leader confirms the rule's recommendation. Save only
+                    # positive operational planning values, never canonical DPO.
+                    for row in rows:
+                        candidate = row["dpo_values"]["recommended"]
+                        if candidate is None or candidate <= 0:
+                            abort(409, "A technician is missing a positive planning DPO.")
+                        if row["dpo_values"]["saved"] != candidate:
+                            row["member"].daily_production_objective = candidate
+                            row["member"].dpo_calculation_mode = "manual"
+                    db.session.flush()
+                    step = next(s for s in setup_steps(store, month) if s["key"] == kind)
+                    db.session.commit()
                 record_review(store.id, month_key, kind, step["fingerprint"], current_user.get_id())
+            except SQLAlchemyError:
+                db.session.rollback()
+                current_app.logger.exception("Planning DPO validation failed")
+                flash("Planning DPOs could not be saved. Please try again.", "danger")
+                return redirect(url_for(request.endpoint, month=month_key))
             except OSError:
                 current_app.logger.exception("Setup validation receipt could not be saved")
                 flash("Validation was not recorded. Please try again.", "danger")

@@ -81,7 +81,7 @@ def create_app():
 
     @app.context_processor
     def inject_setup_navigation():
-        from services.store_setup import STEPS, STEP_ENDPOINTS, parse_month, step_url
+        from services.store_setup import STEPS, STEP_ENDPOINTS, parse_month, step_url, requested_setup_month
         if not current_user.is_authenticated or current_user.is_operator or not can("onboarding.manage"):
             return {}
         step_id = next((key for key, endpoints in STEP_ENDPOINTS.items()
@@ -92,7 +92,7 @@ def create_app():
             month_arg = request.args.get("month")
             if month_arg or request.endpoint == "onboarding.store_setup":
                 try:
-                    month = parse_month(month_arg)
+                    month = requested_setup_month()
                 except ValueError:
                     month = parse_month(None)
                 session["store_setup_period"] = [current_user.get_id(), current_user.store_id, month.strftime("%Y-%m")]

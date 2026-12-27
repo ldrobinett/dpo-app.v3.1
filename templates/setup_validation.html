@@ -15,7 +15,7 @@
         </div>
         <p class="mb-0 mt-2">{{ step.detail }}</p>
         {% if receipt %}<p class="small text-muted mt-2 mb-0">Initial roster reviewed {{ receipt.applied_at[:10] }}. Source values below are from that file; saved values reflect any corrections.</p>
-        {% else %}<p class="small text-muted mt-2 mb-0">Showing saved store data. No combined roster import has been recorded for this month.</p>{% endif %}
+        {% else %}<p class="small text-muted mt-2 mb-0">No combined roster import has been recorded in this database for {{ month.strftime('%B %Y') }}. <a href="{{ url_for('onboarding.bulk_roster_setup', month=month_key) }}">Apply the initial roster CSV for this month.</a></p>{% endif %}
     </div>
 </div>
 {% if kind == 'people' %}
@@ -24,7 +24,7 @@
     <div class="table-responsive">
     <table class="table table-sm align-middle"><thead><tr><th>Technician</th><th>DMS #</th><th>Team</th><th>CSV level</th><th>Saved level</th><th></th></tr></thead><tbody>
         {% for row in rows %}
-        <tr><td>{{ row.member.name }}{% if row.identity_diff %}<br><small class="text-warning-emphasis">CSV identity differs; check assignment.</small>{% endif %}</td><td>{{ row.member.tech_number or 'Missing' }}</td><td>{{ row.member.team.name }}</td><td>{{ row.source.level if row.source and row.source.level else '—' }}</td><td>{% if not row.member.tech_level or not row.member.tech_level|trim %}<span class="text-warning-emphasis">Missing level</span>{% else %}{{ row.member.tech_level }}{% if row.level_diff %}<br><small class="text-warning-emphasis">Differs from CSV</small>{% endif %}{% endif %}</td><td><a href="{{ url_for('teams.edit_team_member', member_id=row.member.id, setup_step='people', month=month_key) }}">Edit</a></td></tr>
+        <tr><td>{{ row.member.name }}{% if receipt and not row.source %}<br><small class="text-warning-emphasis">Active, not in CSV; review roster.</small>{% endif %}{% if row.identity_diff %}<br><small class="text-warning-emphasis">CSV identity differs; check assignment.</small>{% endif %}</td><td>{{ row.member.tech_number or 'Missing' }}</td><td>{{ row.member.team.name }}</td><td>{{ row.source.level if row.source and row.source.level else '—' }}</td><td>{% if not row.member.tech_level or not row.member.tech_level|trim %}<span class="text-warning-emphasis">Missing level</span>{% else %}{{ row.member.tech_level }}{% if row.level_diff %}<br><small class="text-warning-emphasis">Differs from CSV</small>{% endif %}{% endif %}</td><td><a href="{{ url_for('teams.edit_team_member', member_id=row.member.id, setup_step='people', month=month_key) }}">Edit</a></td></tr>
         {% else %}<tr><td colspan="6">No active technicians. Return to the initial roster or add an individual technician.</td></tr>{% endfor %}
     </tbody></table></div>
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('teams.new_team_member') }}">Add technician</a>
@@ -37,20 +37,20 @@
     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('teams.create_asm') }}">Add service advisor</a>
 </div></div>
 {% elif kind == 'dpo' %}
-<div class="alert alert-info">Planning values are used for the existing operational forecast. A planning DPO entered or loaded here is not a verified V5 DPO. Verified authority: {{ verified }} of {{ rows|length }} technicians for this period.</div>
+<div class="alert alert-info">Use the higher of the Initial DPO and valid ten-week Historical DPO. Blank history is not an error: the Initial DPO is used when historical data is unavailable. The store leader validates the resulting planning objectives. A planning DPO is not a verified V5 DPO. Governed authority remains separate: {{ verified }} of {{ rows|length }} verified.</div>
 <div class="card"><div class="card-body">
     <h2 class="h5">Review technician production objectives</h2>
-    <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Technician</th><th>Historical FRH</th><th>Historical days</th><th>CSV planning DPO</th><th>Saved planning DPO</th><th>Status</th><th></th></tr></thead>
-    <tbody>{% for row in rows %}<tr>
-        <td>{{ row.member.name }} (#{{ row.member.tech_number or '—' }})</td>
-        <td>{{ row.member.hist_frh_total if row.member.hist_frh_total is not none else '—' }}</td>
-        <td>{{ row.member.hist_days_in_period if row.member.hist_days_in_period is not none else '—' }}{% if row.member.hist_vacation_days is not none %}<br><small>{{ row.member.hist_vacation_days }} days off</small>{% endif %}</td>
-        <td>{{ row.source.dpo.value if row.source and row.source.dpo and row.source.dpo.value is not none else '—' }}</td>
-        <td>{{ '%.1f'|format(row.dpo) if row.dpo is not none else 'Missing' }}</td>
-        <td>{% if not row.dpo_valid %}<span class="text-warning-emphasis">Needs input</span>{% elif row.source and row.source.dpo and row.source.dpo.value is not none and row.source.dpo.value != row.dpo %}<span class="text-warning-emphasis">Differs from CSV</span>{% else %}<span class="text-success">Planning input present</span>{% endif %}</td>
+    <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Technician</th><th>Initial DPO</th><th>Historical FRH / days</th><th>Historical DPO</th><th>Suggested planning DPO</th><th>Saved planning DPO</th><th>Status</th><th></th></tr></thead>
+    <tbody>{% for row in rows %}{% set d = row.dpo_values %}<tr>
+        <td>{{ row.member.name }} (#{{ row.member.tech_number or '—' }}){% if receipt and not row.source %}<br><small class="text-warning-emphasis">Not in CSV</small>{% endif %}</td>
+        <td>{{ d.initial if d.initial is not none else 'Not supplied' }}</td>
+        <td>{% if d.historical is not none %}{{ row.member.hist_frh_total }} FRH / {{ row.member.hist_days_in_period - row.member.hist_vacation_days - row.member.hist_training_days }} days{% else %}<span class="text-muted">Not supplied</span>{% endif %}</td>
+        <td>{{ d.historical if d.historical is not none else '—' }}</td>
+        <td><strong>{{ d.recommended if d.recommended is not none else 'Missing' }}</strong></td>
+        <td>{{ d.saved if d.saved is not none else 'Missing' }}</td>
+        <td>{% if d.recommended is none %}<span class="text-warning-emphasis">Needs input</span>{% elif d.recommended != d.saved %}<span class="text-warning-emphasis">Save on validation</span>{% elif step.status == 'complete' %}<span class="text-success">Validated</span>{% else %}<span class="text-success">Ready to validate</span>{% endif %}</td>
         <td><a href="{{ url_for('teams.edit_team_member', member_id=row.member.id, setup_step='dpo', month=month_key) }}">Review / edit</a></td>
-    </tr>{% else %}<tr><td colspan="7">No active technicians.</td></tr>{% endfor %}</tbody></table></div>
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('onboarding.bulk_dpo', month=month_key) }}">Optional bulk DPO proposal</a>
+    </tr>{% else %}<tr><td colspan="8">No active technicians.</td></tr>{% endfor %}</tbody></table></div>
 </div></div>
 {% else %}
 <div class="card"><div class="card-body">
@@ -58,7 +58,7 @@
         <a class="btn btn-sm btn-outline-primary" href="{{ url_for('schedule.schedule_calendar', view='month', date=month.isoformat()) }}">Open month calendar</a></div>
     <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Technician</th><th>CSV work pattern</th><th>Saved working days / shifts</th><th>Exceptions</th><th>Status</th><th></th></tr></thead>
     <tbody>{% for row in rows %}<tr>
-        <td>{{ row.member.name }} (#{{ row.member.tech_number or '—' }})</td>
+        <td>{{ row.member.name }} (#{{ row.member.tech_number or '—' }}){% if receipt and not row.source %}<br><small class="text-warning-emphasis">Not in CSV</small>{% endif %}</td>
         <td>{% if row.source and row.source.pattern %}{% for day in row.source.pattern.days %}{{ weekdays[day] }}{% if not loop.last %}; {% endif %}{% endfor %}<br><small>{{ row.source.pattern.times.start_time[:5] }}–{{ row.source.pattern.times.end_time[:5] }}{% if row.source.pattern.times.lunch_start %} · Lunch {{ row.source.pattern.times.lunch_start[:5] }}–{{ row.source.pattern.times.lunch_end[:5] }}{% endif %}</small>{% else %}—{% endif %}</td>
         <td>{{ row.work }} shifts · {{ row.working_days or '—' }}<br><small>{{ row.patterns|join(', ') }}</small></td>
         <td>{% for label, count in row.exceptions.items() %}{{ label }}: {{ count }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>
@@ -77,11 +77,13 @@
             {{ form.hidden_tag() }}
             <input type="hidden" name="fingerprint" value="{{ step.fingerprint }}">
             <div class="form-check"><input class="form-check-input" id="confirm-review" name="confirm" value="yes" type="checkbox" required>
-                <label for="confirm-review" class="form-check-label small">I verified the saved inputs and any differences.</label></div>
+                <label for="confirm-review" class="form-check-label small">{% if kind == 'dpo' %}I approve these planning DPOs, using the higher available value.{% else %}I verified the saved inputs and any differences.{% endif %}</label></div>
             <button type="submit" class="btn btn-primary">Validate &amp; Continue</button>
         </form>
+    {% elif step.status == 'complete' %}
+        <a class="btn btn-primary" href="{{ following }}">Continue</a>
     {% else %}
-        <a class="btn {% if step.status == 'complete' %}btn-primary{% else %}btn-outline-secondary{% endif %}" href="{{ following }}">Continue{% if step.status != 'complete' %} without validation{% endif %}</a>
+        <a class="btn btn-outline-secondary" href="{{ url_for('onboarding.bulk_roster_setup', month=month_key) }}">Return to Initial CSV</a>
     {% endif %}
 </div>
 {% endblock %}
