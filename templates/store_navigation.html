@@ -91,14 +91,14 @@
         <div role="group" aria-labelledby="workspace-admin">
         <p class="workspace-section" id="workspace-admin">Admin</p>
         {% if can('onboarding.manage') %}
-        {{ item('onboarding.store_setup', 'Store Setup Checklist', 'fa-list-check') }}
+        {{ item('onboarding.store_setup', 'Store Setup', 'fa-list-check') }}
         {% endif %}
             {% if can('onboarding.manage') or can('users.manage') %}
             <div class="workspace-submenu" role="group" aria-labelledby="workspace-store-access">
                 <p class="workspace-section" id="workspace-store-access">Store &amp; Access</p>
                 {% if can('onboarding.manage') %}
                 {{ item('onboarding.review_setup', 'Store Settings') }}
-                {{ item('onboarding.team_upload', 'Bulk Team Upload') }}
+                {% if can('teams.manage') and can('schedule.manage') %}{{ item('onboarding.bulk_roster_setup', 'Initial Roster CSV') }}{% endif %}
                 {% endif %}
                 {% if can('users.manage') %}{{ item('users.list_users', 'User Management') }}{% endif %}
             </div>

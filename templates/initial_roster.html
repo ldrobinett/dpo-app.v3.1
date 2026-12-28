@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="workspace-page-header">
+    <div>
+        <h1>Initial Store Setup</h1>
+        <p class="workspace-page-date mb-0">{{ store.name }} · {{ month.strftime('%B %Y') }}</p>
+    </div>
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('onboarding.review_setup', setup=1, month=month_key) }}">Store Settings</a>
+</header>
+<div class="card mb-3">
+    <div class="card-body">
+        <p class="mb-2">Establish the store’s operating roster, technician levels, production objectives, and work schedules for {{ month.strftime('%B %Y') }}. Review and validate each area in the next three steps.</p>
+        <p class="small text-muted">After confirmation, initial levels, planning DPOs and work schedules are saved for matched technicians. Ordinary work shifts from today through the selected month are updated to match the file. Past dates, PTO, training, holidays and other exceptions are protected. Governed DPO authorization is separate.</p>
+        {% if receipt %}
+        <p class="small text-success"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+          Latest reviewed import for {{ month.strftime('%B %Y') }}: {{ receipt.applied_at[:10] }} · {% if receipt.counts.get('technicians') is not none %}{{ receipt.counts.dpo_covered }}/{{ receipt.counts.technicians }} CSV technicians with saved DPO · {{ receipt.counts.schedule_covered }}/{{ receipt.counts.technicians }} with work schedules · {% endif %} {{ receipt.counts.people }} people, {{ receipt.counts.get('levels', 0) }} technician levels, {{ receipt.counts.dpos }} DPOs, {{ receipt.counts.shifts }} shifts added, {{ receipt.counts.get('updated_shifts', 0) }} updated, {{ receipt.counts.get('removed_shifts', 0) }} removed.</p>
+        {% endif %}
+        <a class="btn btn-outline-primary btn-sm" href="{{ url_for('onboarding.bulk_roster_setup', month=month_key, download='template') }}">
+            <i class="fa-solid fa-download" aria-hidden="true"></i> Download Roster Template
+        </a>
+        <details class="small text-muted mt-2"><summary>File Preparation Guide</summary><p class="mt-2 mb-0">Existing roster data is prefilled when available. For a new store enter one row per Tech or ASM. Use DMS numbers as text, semicolon-separated work days (Mon;Tue;Wed) and 24-hour times (7:00 or 07:00). The DPO column is the Initial DPO. Historic FRH and days off are optional; the higher available value is saved as the planning DPO. Check any prefilled work patterns before using them.</p></details>
+        <hr>
+        <form method="post" enctype="multipart/form-data" action="{{ url_for('onboarding.bulk_roster_setup', month=month_key) }}">
+            {{ form.hidden_tag() }}
+            <div class="row g-3 align-items-end">
+                <div class="col-sm"><label class="form-label" for="csv_file">Upload Completed Roster</label>
+                <input type="file" id="csv_file" name="csv_file" accept=".csv,text/csv" required class="form-control"></div>
+                <div class="col-auto"><button class="btn btn-primary" name="action" value="preview">Review Roster</button></div>
+            </div>
+        </form>
+    </div>
+</div>
+{% if review %}
+<div class="card">
+    <div class="card-body">
+        <h2 class="h5">Review {{ review.plan|length }} Personnel Records</h2>
+        <p class="small text-muted">Nothing has been saved yet. Confirm to apply the CSV planning values and work patterns in one operation, then validate or adjust individual inputs in the next steps.</p>
+        <div class="table-responsive" style="max-height: 550px; overflow-y: auto;">
+            <table class="table table-sm align-middle">
+                <thead class="table-light" style="position:sticky;top:0"><tr>
+                    <th>Person / DMS #</th><th>Team</th><th>Initial Level</th><th>Initial / Historical / Planning DPO</th><th>Monthly Schedule</th><th>Review</th>
+                </tr></thead>
+                <tbody>
+                {% for row in review.plan %}
+                <tr>
+                    <td><strong>{{ row.name }}</strong><br><small>{{ row.kind }} · {{ row.number }} · {{ row.identity_status }}</small></td>
+                    <td>{{ row.team }}{% if row.retired %}<br><small>Retired {{ row.retired }}</small>{% endif %}</td>
+                    <td>{% if row.kind == "TECH" %}{{ row.level or 'Missing' }}{% if row.set_level and row.previous_level %}<br><small>Was {{ row.previous_level }} · Update</small>{% elif row.set_level %}<br><small>Initialize</small>{% elif row.previous_level %}<br><small>Saved: {{ row.previous_level }}</small>{% endif %}{% else %}—{% endif %}</td>
+                    <td>{% if row.dpo %}Initial: {{ row.dpo.initial if row.dpo.initial is not none else '—' }}<br>Historical: {{ row.dpo.historical if row.dpo.historical is not none else '—' }}<br><strong>Planning: {{ row.dpo.value if row.dpo.value is not none else 'Missing' }}</strong><br><small>{{ row.dpo.source }}{% if row.dpo.hours is not none %} · {{ row.dpo.hours }} FRH / {{ 50 - row.dpo.days_off }} days{% endif %}{% if row.dpo_action in ('Update', 'Initialize', 'Existing') %} · {{ row.dpo_action }}{% if row.dpo_action == 'Update' and row.previous_dpo is not none %} (was {{ row.previous_dpo }}){% endif %}{% elif row.previous_dpo is not none %} · Saved {{ row.previous_dpo }} retained{% endif %}</small>{% else %}—{% endif %}</td>
+                    <td>{% if row.pattern %}{{ row.shifts|selectattr('action','equalto','Add')|list|length }} to add · {{ row.shifts|selectattr('action','equalto','Update')|list|length }} to update · {{ row.shifts|selectattr('action','equalto','Remove')|list|length }} to remove · {{ row.shifts|selectattr('action','equalto','Protected')|list|length }} protected<br><small>{% for day in row.pattern.days %}{{ weekdays[day] }}{% if not loop.last %}; {% endif %}{% endfor %} · {{ row.pattern.times.start_time[:5] }}–{{ row.pattern.times.end_time[:5] }}{% if row.pattern.times.lunch_start %} · Lunch {{ row.pattern.times.lunch_start[:5] }}–{{ row.pattern.times.lunch_end[:5] }}{% endif %}</small>{% if row.shifts|selectattr('action','equalto','Update')|list or row.shifts|selectattr('action','equalto','Remove')|list %}<details class="small"><summary>Changed dates</summary>{% for shift in row.shifts if shift.action in ('Update', 'Remove') %}{{ shift.date }} · {{ shift.action }}<br>{% endfor %}</details>{% endif %}{% else %}—{% endif %}</td>
+                    <td>{% for warning in row.warnings %}<p class="small text-warning-emphasis mb-1">{{ warning }}</p>{% else %}<small class="text-success">Ready</small>{% endfor %}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <form method="post" action="{{ url_for('onboarding.bulk_roster_setup', month=month_key) }}">
+            {{ form.hidden_tag() }}
+            <input type="hidden" name="action" value="apply">
+            <input type="hidden" name="preview_id" value="{{ identifier }}">
+            <div class="form-check my-3"><input type="checkbox" id="confirm" name="confirm" value="yes" required class="form-check-input">
+              <label for="confirm" class="form-check-label">I reviewed the roster, technician levels, planning DPO values and schedules, and approve the changes shown, including replacement of ordinary work shifts and planning DPO values.</label></div>
+            <button type="submit" class="btn btn-primary">Apply Roster &amp; Continue</button>
+        </form>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

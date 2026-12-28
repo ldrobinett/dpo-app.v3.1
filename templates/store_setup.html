@@ -1,44 +1,108 @@
 {% extends "base.html" %}
-
+{% macro link(endpoint, label, capability, primary=false, args={}) %}
+    {% if can(capability) %}<a href="{{ url_for(endpoint, **args) }}" class="btn btn-sm {% if primary %}btn-primary{% else %}btn-outline-secondary{% endif %}">{{ label }}</a>{% endif %}
+{% endmacro %}
+{% macro status(step) %}
+    {% if step.status == 'complete' %}
+        <span class="setup-status text-success"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Complete</span>
+    {% elif step.status in ('review', 'overdue') %}
+        <span class="setup-status text-warning-emphasis"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> {{ 'Overdue' if step.status == 'overdue' else 'Needs Review' }}</span>
+    {% elif step.status == 'scheduled' %}
+        <span class="setup-status text-muted"><i class="fa-regular fa-calendar" aria-hidden="true"></i> Scheduled</span>
+    {% else %}
+        <span class="setup-status text-muted"><i class="fa-regular fa-circle" aria-hidden="true"></i> Pending</span>
+    {% endif %}
+{% endmacro %}
 {% block content %}
 <header class="workspace-page-header">
-  <div>
-    <h1>Store Setup</h1>
-    <p class="workspace-page-date mb-0">{{ store.name }} · Set up the store before loading production.</p>
-  </div>
+    <div><h1>Store Setup</h1><p class="workspace-page-date mb-0">{{ store.name }} · {{ month.strftime('%B %Y') }}</p></div>
+    <form method="get" class="d-flex flex-wrap align-items-end gap-2">
+        <div><label for="setup-month" class="form-label small mb-1">Operating Month</label>
+        <input type="month" class="form-control form-control-sm" id="setup-month" name="month" value="{{ month_key }}" required></div>
+        <button class="btn btn-sm btn-outline-primary" type="submit">View Month</button>
+        {% if month_key == next_month %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('onboarding.store_setup', month=current_month_key) }}">Current Month</a>
+        {% else %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('onboarding.store_setup', month=next_month) }}">Set Up Next Month</a>{% endif %}
+    </form>
 </header>
 
-<div class="list-group">
-  <section class="list-group-item py-3">
-    <h2 class="h6">Store and manager access</h2>
-    <p class="small mb-2">Confirm the store name and who can manage setup. Enter shop and financial inputs when you have verified values.</p>
-    <a href="{{ url_for('onboarding.review_setup') }}" class="btn btn-sm btn-outline-primary">Store Settings</a>
-    {% if can('users.manage') %}<a href="{{ url_for('users.list_users') }}" class="btn btn-sm btn-outline-secondary">User Management</a>{% endif %}
-  </section>
-  <section class="list-group-item py-3">
-    <h2 class="h6">Teams, technicians, and advisors</h2>
-    <p class="small mb-2">{{ counts.teams }} teams · {{ counts.active }} active technicians · {{ counts.historical }} historical technicians · {{ counts.advisors }} advisors</p>
-    <p class="small">Use DMS numbers so the Route Sheet and Work Log match the roster. Keep departed technicians for historical bookings.</p>
-    <a href="{{ url_for('onboarding.team_upload') }}" class="btn btn-sm btn-outline-primary">Bulk Team Upload</a>
-    {% if can('teams.manage') %}<a href="{{ url_for('teams.teams') }}" class="btn btn-sm btn-outline-secondary">Team Setup</a>{% endif %}
-  </section>
-  <section class="list-group-item py-3">
-    <h2 class="h6">Schedules and production targets</h2>
-    <p class="small">Recorded work shifts: {{ counts.shifts }}. Verify schedules and approved DPOs before using the store’s pace comparisons.</p>
-    {% if can('schedule.manage') %}<a href="{{ url_for('schedule.generate_schedule') }}" class="btn btn-sm btn-outline-primary">Set up schedules</a>{% endif %}
-    {% if can('teams.manage') %}<a href="{{ url_for('teams.team_members') }}" class="btn btn-sm btn-outline-secondary">Review technician DPOs</a>{% endif %}
-  </section>
-  <section class="list-group-item py-3">
-    <h2 class="h6">Load and reconcile CDK data</h2>
-    <p class="small">Recorded ROs: {{ counts.orders }} · Work Log entries: {{ counts.bookings }}. Preview each file, confirm unresolved assignments and hours, then apply the reviewed rows.</p>
-    {% if can('routesheet.edit') %}<a href="{{ url_for('routesheet.cdk_audit_upload') }}" class="btn btn-sm btn-outline-primary">Load Route Sheet</a>{% endif %}
-    {% if can('worklog.manage') %}<a href="{{ url_for('reconciliation.reconcile_logs') }}" class="btn btn-sm btn-outline-secondary">Load Tech Hours</a>{% endif %}
-  </section>
-  <section class="list-group-item py-3">
-    <h2 class="h6">MTD metrics and forecast</h2>
-    <p class="small">{{ 'Shared forecast inputs are on file.' if shared_inputs else 'Shared forecast inputs are pending.' }} Use the store’s verified month-to-date report and forecast.</p>
-    {% if can('manage.view') %}<a href="{{ url_for('main.input_metrics') }}" class="btn btn-sm btn-outline-primary">Enter MTD Metrics</a>{% endif %}
-    {% if can('finance.view') %}<a href="{{ url_for('finance.monthly_forecast') }}" class="btn btn-sm btn-outline-secondary">Monthly Forecasts</a>{% endif %}
-  </section>
+<div class="row g-3 mb-4">
+    <div class="col-md-6"><div class="card h-100"><div class="card-body">
+        <div class="small text-muted">Operating Plan · {{ month.strftime('%B %Y') }}</div>
+        <div class="d-flex justify-content-between align-items-center mt-1 mb-2">
+            <strong class="fs-5">{{ plan_completed }} of 5 Steps Complete</strong>
+            {% if plan_completed == 5 %}<span class="text-success small"><i class="fa-solid fa-circle-check"></i> Plan Ready</span>{% endif %}
+        </div>
+        <div class="progress" style="height: 8px" role="progressbar" aria-label="Operating plan progress" aria-valuenow="{{ plan_completed }}" aria-valuemin="0" aria-valuemax="5"><div class="progress-bar bg-success" style="width: {{ plan_completed * 20 }}%"></div></div>
+        <p class="small text-muted mb-0 mt-2">Prepare and validate the upcoming month's operating plan before launch.</p>
+    </div></div></div>
+    <div class="col-md-6"><div class="card h-100"><div class="card-body">
+        <div class="small text-muted">Performance Closeout · {{ closeout_start.strftime('%B %Y') }}</div>
+        <div class="d-flex justify-content-between align-items-center mt-1 mb-2">
+            <strong class="fs-5">{{ closeout_completed }} of 3 Sources Confirmed</strong>
+            {% if not closeout_open %}<span class="small text-muted"><i class="fa-regular fa-calendar"></i> Scheduled</span>{% endif %}
+        </div>
+        <div class="progress" style="height: 8px" role="progressbar" aria-label="Performance closeout progress" aria-valuenow="{{ closeout_completed }}" aria-valuemin="0" aria-valuemax="3"><div class="progress-bar bg-success" style="width: {{ closeout_completed * 100 / 3 }}%"></div></div>
+        <p class="small text-muted mb-0 mt-2">Due at close of business {{ closeout_end.strftime('%B %d') }} or before operations {{ month.strftime('%B') }} {{ month.day }}.</p>
+    </div></div></div>
+</div>
+<h2 class="h5 mb-3">{{ month.strftime('%B') }} Operating Plan</h2>
+{% set next_step = namespace(found=false) %}
+<div class="card setup-checklist">
+    {% for step in steps[:5] %}
+    {% set next = not next_step.found and step.status != 'complete' %}
+    {% if next %}{% set next_step.found = true %}{% endif %}
+    <section id="{{ step.key }}" class="setup-step {% if next %}setup-step-next{% endif %}" data-status="{{ step.status }}">
+        <div class="setup-step-number">{{ loop.index }}</div>
+        <div class="setup-step-content">
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-1"><h2 class="h6 mb-0">{{ step.title }}</h2>{{ status(step) }}</div>
+            <p class="small text-muted mb-2">{{ step.detail }}</p>
+            <div class="d-flex flex-wrap gap-2">
+            {% if step.key == 'store' %}
+                {% if can('teams.manage') and can('schedule.manage') %}{{ link('onboarding.bulk_roster_setup', 'Initial Roster', 'onboarding.manage', next, {'month': month_key}) }}{% endif %}
+                {{ link('onboarding.review_setup', 'Store Settings', 'onboarding.manage', false, {'setup': 1, 'month': month_key}) }}
+                {{ link('users.list_users', 'User Management', 'users.manage') }}
+            {% elif step.key == 'people' %}
+                {{ link('onboarding.review_people', 'Review Technicians & Teams', 'teams.manage', next, {'month': month_key}) }}
+            {% elif step.key == 'dpo' %}
+                {{ link('onboarding.review_dpo', 'Review Technician DPOs', 'teams.manage', next, {'month': month_key}) }}
+            {% elif step.key == 'schedule' %}
+                {{ link('onboarding.review_schedule', 'Review Monthly Schedules', 'schedule.manage', next, {'month': month_key}) }}
+            {% elif step.key == 'forecast' %}
+                {% if current_month %}{{ link('finance.dashboard', 'Set Monthly Forecast', 'finance.view', next, {'setup': 1, 'month': month_key}) }}
+                {% else %}<span class="small text-muted">Past forecasts are read-only in guided setup.</span>{% endif %}
+                {{ link('finance.monthly_forecast', 'Saved Forecasts', 'finance.view', false, {'period': month_key}) }}
+            {% endif %}
+            </div>
+        </div>
+    </section>
+    {% endfor %}
+</div>
+<h2 class="h5 mt-4 mb-1">{{ closeout_start.strftime('%B') }} Performance Closeout</h2>
+<p class="small text-muted mb-3">Capture final historical performance through {{ closeout_end.strftime('%B %d, %Y') }}. These sources do not count against {{ month.strftime('%B') }} planning readiness.</p>
+<div class="card setup-checklist">
+    {% for step in steps[5:8] %}
+    <section id="{{ step.key }}" class="setup-step" data-status="{{ step.status }}">
+        <div class="setup-step-number">{{ loop.index + 5 }}</div>
+        <div class="setup-step-content">
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-1"><h2 class="h6 mb-0">{{ step.title }}</h2>{{ status(step) }}</div>
+            <p class="small text-muted mb-2">{{ step.detail }}</p>
+            {% if closeout_open %}{{ link('onboarding.month_closeout', 'Review Closeout' if step.status == 'complete' else ('Enter Month-End Metrics' if step.key == 'metrics' else 'Review & Upload'), step.capability, step.status != 'complete', {'kind': step.key, 'month': month_key}) }}
+            {% else %}<span class="small text-muted">Available {{ closeout_end.strftime('%B %d') }}</span>{% endif %}
+            {% if step.key == 'metrics' and step.status == 'complete' and can('manage.view') %}{{ link('finance.final_operating_inputs', 'Final Operating Inputs', 'finance.view', false, {'period': closeout_start.strftime('%Y-%m')}) }}{% endif %}
+        </div>
+    </section>
+    {% endfor %}
+</div>
+{% set step = steps[8] %}
+<div class="card mt-4 setup-checklist">
+    <section id="review" class="setup-step" data-status="{{ step.status }}">
+        <div class="setup-step-number">9</div>
+        <div class="setup-step-content">
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-1"><h2 class="h6 mb-0">{{ step.title }}</h2>{{ status(step) }}</div>
+            <p class="small text-muted mb-2">{{ step.detail }}</p>
+            <a class="btn btn-sm btn-outline-primary" href="{{ url_for('onboarding.store_setup', month=month_key) }}">Refresh Readiness</a>
+            {% if step.status == 'complete' %}{{ link('main.home', 'Open Workspace', 'manage.view', true) }}{% endif %}
+        </div>
+    </section>
 </div>
 {% endblock %}

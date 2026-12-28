@@ -32,7 +32,7 @@
     </div>
 </header>
 
-<form method="post" action="{{ url_for('main.input_metrics') }}" id="dailyMetricsForm">
+<form method="post" action="{{ url_for('main.input_metrics', setup=request.args.get('setup'), month=request.args.get('month')) }}" id="dailyMetricsForm">
     {{ form.hidden_tag() }}
     {% set missing = namespace(count=0) %}
     {% for name in metric_fields %}
@@ -42,7 +42,7 @@
         <strong id="metricsMissingCount">{{ missing.count }} of {{ metric_fields|length }} need entry</strong>
         <span>Enter zero only when the report shows zero.</span>
     </div>
-    {% if error or form.csrf_token.errors or form.reporting_date.errors or form.appointments_date.errors %}
+    {% if error or (form.csrf_token is defined and form.csrf_token.errors) or form.reporting_date.errors or form.appointments_date.errors %}
     <p role="alert" class="alert alert-danger">{{ error or 'Reload the page and try again.' }}</p>
     {% endif %}
 
@@ -71,6 +71,7 @@
     </section>
 
     <button class="btn btn-primary" type="submit">Save MTD Metrics</button>
+    {% if request.args.get("setup") == "1" %}<button class="btn btn-outline-primary" name="continue" value="yes" type="submit">Save &amp; Review Setup</button>{% endif %}
 </form>
 {% endblock %}
 

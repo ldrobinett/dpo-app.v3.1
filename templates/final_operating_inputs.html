@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% from "_financial_period_comparison.html" import measure %}
+{% block content %}
+<div class="forecast-workspace">
+<header class="workspace-page-header forecast-page-header">
+    <div><h1>{{ period.strftime('%B %Y') }} Final Operating Inputs</h1><p class="workspace-page-date mb-0">{{ store.name }} · Month-End Performance</p></div>
+    <div class="d-flex flex-wrap gap-2">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('onboarding.store_setup', month=next_month.strftime('%Y-%m')) }}#metrics">Back to Store Setup</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('finance.monthly_forecast', period=period.strftime('%Y-%m')) }}#financial-input-evidence">Forecast History</a>
+    </div>
+</header>
+<div class="card history-panel mb-3">
+    <h2 class="h5">Confirmed Month-End Source</h2>
+    <p class="mb-2">{{ gross.source_reference }} · Confirmed Total Gross <strong>${{ '{:,.2f}'.format(gross.data.total_gross|float) }}</strong></p>
+    <p class="small history-muted mb-0">{% if hours %}Final sold FRH is linked to the reconciled technician-hours closeout ({{ hours.source_reference }}).{% else %}Technician hours are not currently reconciled. You may record reported sold FRH, but the comparison will remain unverified.{% endif %}</p>
+</div>
+<div class="card history-panel mb-3">
+    <form method="post">
+        {{ form.hidden_tag() }}
+        {% if error %}<p class="alert alert-danger">{{ error }}</p>{% endif %}
+        <h2 class="h5">Source Report &amp; Operating Measures</h2>
+        <p class="history-muted">Enter final values from the accounting and technician reports for the completed month. Use the same scope as the forecast: base sales and gross exclude the adjustments listed separately below. Service gross reconciles to confirmed labor plus sublet gross; parts gross reconciles to confirmed parts gross. Leave unknown amounts blank; enter 0 only when the source confirms no amount.</p>
+        <label for="source_reference" class="form-label">Source Report Reference</label>
+        <input class="form-control mb-3" id="source_reference" name="source_reference" maxlength="160" required value="{{ reference }}" placeholder="Final accounting report name or reference">
+        <div class="row g-3 mb-4">
+            {% for key,label,unit in fields %}
+            <div class="col-md-6"><label for="{{ key }}" class="form-label">{{ label }}</label>
+                <div class="input-group">{% if unit == '$' %}<span class="input-group-text">$</span>{% endif %}
+                <input class="form-control" type="number" step=".01" {% if key in ('sold_frh','labor_sales','parts_sales') %}min="0"{% endif %} id="{{ key }}" name="{{ key }}" value="{{ basis.get(key) if basis.get(key) is not none else '' }}" {% if key == 'sold_frh' and hours %}readonly{% endif %}>
+                {% if unit == 'hrs' %}<span class="input-group-text">hrs</span>{% endif %}</div>
+            </div>
+            {% endfor %}
+        </div>
+        <h2 class="h5">Final Gross Adjustments</h2>
+        <p class="small history-muted">Use signed amounts for adjustments. Unapplied time is always deducted from gross.</p>
+        <div class="row g-3 mb-3">
+            {% for key,label,unit in adjustments %}
+            <div class="col-md-6"><label for="{{ key }}" class="form-label">{{ label }}</label>
+                <div class="input-group"><span class="input-group-text">$</span><input class="form-control" type="number" step=".01" id="{{ key }}" name="{{ key }}" value="{{ basis.get(key) if basis.get(key) is not none else '' }}"></div>
+            </div>{% endfor %}
+        </div>
+        <button class="btn btn-primary" name="action" value="preview">Review Final Inputs</button>
+    </form>
+</div>
+{% if review %}
+<div class="card history-panel mb-3" id="final-review">
+    <h2 class="h5">Review Final Measures</h2>
+    <p class="{% if status == 'reconciled' %}text-success{% else %}text-warning-emphasis{% endif %}">{{ review.coverage }} of {{ measures|length }} Measures Available · {{ 'Reconciled' if status == 'reconciled' else 'Needs Review' }}</p>
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Measure</th><th class="text-end">Final Actual</th></tr></thead><tbody>
+        {% for key,label,unit in measures %}<tr><td>{{ label }}</td><td class="text-end" title="{{ review.measures[key] if review.measures[key] is not none else 'Unavailable' }}">{{ measure(review_values[key],unit) }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    <p class="small history-muted">ELR = labor sales / sold FRH. Parts-to-labor ratio = parts sales / labor sales. Gross margins = base gross / base sales × 100. Undefined measures remain unknown.</p>
+    <h3 class="h6">Gross Reconciliation</h3>
+    <dl class="history-breakdown">
+        {% for key,label in [('service_gross','Calculated Service Gross'),('parts_gross','Calculated Parts Gross'),('total_gross','Calculated Total Gross'),('service_difference','Service Gross Difference'),('parts_difference','Parts Gross Difference'),('gross_difference','Total Gross Difference')] %}
+        <dt>{{ label }}</dt><dd>{{ review.results[key] if review.results[key] is not none else '—' }}</dd>{% endfor %}
+    </dl>
+    {% if status != 'reconciled' %}<p class="small text-warning-emphasis">You may retain this report as partial evidence. Variance comparisons will not be verified until missing measures and differences are resolved and hours reconcile.</p>{% endif %}
+    <form method="post">
+        {{ form.hidden_tag() }}<input type="hidden" name="review_token" value="{{ token }}">
+        <div class="form-check mb-3"><input class="form-check-input" type="checkbox" name="confirm" id="confirm" value="yes" required><label class="form-check-label" for="confirm">I have reviewed these final operating inputs against the source report and confirm this record for {{ period.strftime('%B %Y') }}.</label></div>
+        <button class="btn btn-primary" name="action" value="apply">Confirm Final Inputs</button>
+    </form>
+</div>
+{% endif %}
+</div>
+{% endblock %}

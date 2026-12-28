@@ -1,0 +1,97 @@
+{% from "_forecast_format.html" import money, number %}
+{% macro measure(value, unit, variance=false) -%}
+{%- if value is none -%}<span class="text-muted">—</span>
+{%- else -%}
+{{ '+' if variance and value > 0 else '' }}
+{%- if unit == '%' -%}{{ '%.1f'|format(value) }}{{ ' pp' if variance else '%' }}
+{%- elif unit == '$' -%}{{ '-$' if value < 0 else '$' }}{{ '{:,.0f}'.format(value|abs) }}{% if value != value|round(0) %}<small class="text-muted" title="{{ money(value) }}"> *</small>{% endif %}
+{%- elif unit == '$ / FRH' -%}{{ money(value) }}
+{%- elif unit == 'ratio' -%}{{ '%.2f'|format(value) }}×
+{%- else -%}{{ number(value) }}
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+{% macro comparison(detail, history) %}
+{% set evidence = detail.evidence %}
+<section class="card history-panel mt-3" id="financial-input-evidence">
+    <div class="history-section-heading">
+        <div><h3>Forecast Inputs &amp; Final Actuals</h3>
+            <p>Review the assumptions used to build each saved forecast and the corresponding month-end measures.</p></div>
+        {% if evidence.ready and evidence.gross_source and evidence.can_edit %}
+        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('finance.final_operating_inputs', period=detail.key) }}">{{ 'Review Final Inputs' if evidence.actual else 'Record Final Inputs' }}</a>
+        {% endif %}
+    </div>
+    {% if not evidence.ready %}
+        <p class="alert alert-warning mb-0">Detailed forecast history is not installed in this database. Existing saved totals remain available.</p>
+    {% else %}
+    {% if evidence.choices %}
+    <form class="d-flex flex-wrap align-items-end gap-2 mb-3" method="get" action="{{ url_for('finance.monthly_forecast') if history else url_for('finance.dashboard') }}#financial-input-evidence">
+        <input type="hidden" name="{{ 'period' if history else 'saved_month' }}" value="{{ detail.key }}">
+        <div><label for="revision" class="form-label small mb-1">Forecast Version</label>
+        <select name="revision" id="revision" class="form-select form-select-sm">
+            {% for choice in evidence.choices %}<option value="{{ choice.revision }}" {% if choice.revision == evidence.selected %}selected{% endif %}>{{ choice.label }} · v{{ choice.revision }} · {{ choice.captured_at.strftime('%b %d, %Y') }}</option>{% endfor %}
+        </select></div><button class="btn btn-sm btn-outline-secondary">View Version</button>
+    </form>
+    {% endif %}
+    {% if evidence.plan_invalid %}<p class="alert alert-warning">The selected record failed its integrity check. Its inputs are unavailable.</p>
+    {% elif evidence.plan and evidence.plan.kind == 'saved_calculation' %}
+    <div class="row g-2 mb-3">
+        <div class="col-md-4"><div class="border rounded p-3"><div class="forecast-metric-label">Selected Forecast Gross</div><strong>{{ money(evidence.plan_results.total_gross) }}</strong></div></div>
+        <div class="col-md-4"><div class="border rounded p-3"><div class="forecast-metric-label">Forecast Service Gross</div><strong>{{ money(evidence.plan_results.labor_gross + evidence.plan_results.other_gross) }}</strong></div></div>
+        <div class="col-md-4"><div class="border rounded p-3"><div class="forecast-metric-label">Forecast Parts Gross</div><strong>{{ money(evidence.plan_results.parts_gross) }}</strong></div></div>
+    </div>
+    <p class="small history-muted">Base labor gross {{ money(evidence.plan_base.labor_gross) }} · Base parts gross {{ money(evidence.plan_base.parts_gross) }}{% if evidence.actual_total is not none %} · Confirmed total gross {{ money(evidence.actual_total) }} · Actual vs. selected forecast {{ money(evidence.selected_variance) }}{% endif %}</p>
+    {% elif evidence.plan and evidence.plan.kind == 'legacy_result' %}
+        <p class="history-muted">Legacy saved result{% if evidence.plan.original_saved_on %} · originally saved {{ evidence.plan.original_saved_on }}{% endif %}: {{ money(evidence.plan_results.total_gross) }} total gross. Original assumptions were not captured at the time of this save. No assumptions have been reconstructed.</p>
+    {% elif detail.forecast %}
+        <p class="history-muted">Original rate, margin and technician-level inputs were not retained in this earlier record. The saved totals are available above; historical inputs are unknown.</p>
+    {% else %}<p class="history-muted">There is no saved forecast calculation for this month.</p>{% endif %}
+    <div class="mb-3 border rounded p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><strong>Final Operating Inputs</strong>
+            {% if evidence.actual_status == 'reconciled' %}<span class="text-success"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Reconciled · {{ evidence.coverage }}/{{ evidence.measure_count }} Measures</span>
+            {% elif evidence.actual_status == 'source_changed' %}<span class="text-warning-emphasis">Source Changed · Review Required</span>
+            {% elif evidence.actual_status == 'integrity_review' %}<span class="text-warning-emphasis">Record Integrity Review Required</span>
+            {% elif evidence.actual_status == 'needs_review' %}<span class="text-warning-emphasis">Needs Review · {{ evidence.coverage }}/{{ evidence.measure_count }} Measures</span>
+            {% elif evidence.gross_source %}<span class="text-muted">Awaiting Final Inputs</span>
+            {% else %}<span class="text-muted">Awaiting Confirmed Month-End Closeout</span>{% endif %}
+        </div>
+        {% if evidence.actual %}<p class="small history-muted mb-0 mt-1">Final input record v{{ evidence.actual_revision }} · {{ evidence.actual_recorded_at.strftime('%b %d, %Y') }} · {{ evidence.actual.financial_source }}</p>{% endif %}
+        {% if evidence.actual_status != 'reconciled' %}<p class="small history-muted mb-0 mt-1">Variances are withheld until all measures, gross totals and sold hours reconcile with confirmed source evidence.</p>{% endif %}
+    </div>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-2">
+        <thead><tr><th scope="col">Measure</th><th scope="col" class="text-end">Forecast Input</th><th scope="col" class="text-end">Final Actual{% if evidence.actual and evidence.actual_status != 'reconciled' %} (Unverified){% endif %}</th><th scope="col" class="text-end">Actual − Plan</th></tr></thead>
+        <tbody>{% for row in evidence.rows %}
+        <tr><th scope="row" class="fw-normal">{{ row.label }}</th>
+            <td class="text-end" title="{{ row.input if row.input is not none else 'Not supplied' }}">{{ measure(row.input, row.unit) }}{% if row.input is none and row.applied is not none %}<small class="text-muted"> ({{ measure(row.applied,row.unit) }} applied)</small>{% elif row.key == 'unapplied_time_cost' and row.input is not none and row.input < 0 %}<small class="text-muted"> ({{ measure(row.applied,row.unit) }} cost)</small>{% endif %}</td>
+            <td class="text-end" title="{{ row.actual if row.actual is not none else 'Unavailable' }}">{{ measure(row.actual, row.unit) }}</td><td class="text-end" title="{{ row.variance if row.variance is not none else 'Unavailable' }}">{{ measure(row.variance,row.unit,true) }}</td></tr>
+        {% endfor %}</tbody>
+    </table></div>
+    <p class="small history-muted mb-2">Margin variances are percentage points. Unapplied time is shown as a cost magnitude for variance. A dash means unavailable, not zero. Monetary adjustments display whole dollars; hover over a value for its recorded precision.</p>
+    {% if evidence.plan and evidence.plan.kind == 'saved_calculation' %}
+    <details class="mt-2 mb-2"><summary>Forecast Calculation &amp; Scheduled Technician DPO Evidence ({{ evidence.plan.work_rows|length }} Work Shifts)</summary>
+        <p class="small history-muted mt-2">Forecast FRH = sum of the DPO used for each counted work shift. Labor sales = FRH × ELR; parts sales = labor sales × parts-to-labor ratio. Base gross = sales × margin. Monthly adjustments are applied once.</p>
+        <div class="table-responsive" style="max-height: 360px; overflow-y: auto"><table class="table table-sm">
+            <thead><tr><th>Date</th><th>Technician</th><th>Work Shift</th><th>DPO Method</th><th class="text-end">FRH</th></tr></thead>
+            <tbody>{% for shift in evidence.plan.work_rows %}<tr><td>{{ shift.date }}</td><td>{{ shift.technician }}{% if shift.technician_number %} · {{ shift.technician_number }}{% endif %}</td><td>{{ shift.start_time[:5] if shift.start_time else "—" }}{% if shift.end_time %} – {{ shift.end_time[:5] }}{% endif %}</td><td>{{ shift.dpo_mode|title }}</td><td class="text-end">{{ shift.dpo }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+    </details>
+    {% endif %}
+    {% if evidence.actual %}
+    <details class="mt-2"><summary>Final Source Basis &amp; Gross Reconciliation</summary>
+        <dl class="history-breakdown mt-3">
+            {% for key, label in [('sold_frh','Final Sold FRH'),('labor_sales','Base Labor Sales'),('base_labor_gross','Base Labor Gross'),('parts_sales','Base Parts Sales'),('base_parts_gross','Base Parts Gross')] %}
+            <dt>{{ label }}</dt><dd>{{ evidence.actual.basis[key] if evidence.actual.basis[key] is not none else '—' }}</dd>
+            {% endfor %}
+            {% for row in evidence.rows if row.unit == '$' %}
+            <dt>{{ row.label }} (Source)</dt><dd>{{ evidence.actual.basis[row.key] if evidence.actual.basis[row.key] is not none else '—' }}</dd>
+            {% endfor %}
+            {% for key, label in [('service_difference','Service Gross Difference'),('parts_difference','Parts Gross Difference'),('gross_difference','Total Gross Difference')] %}
+            <dt>{{ label }}</dt><dd>{{ evidence.actual.results[key] if evidence.actual.results[key] is not none else '—' }}</dd>
+            {% endfor %}
+        </dl>
+        <p class="small history-muted">Gross source: {{ evidence.actual.confirmed_gross_source.source_reference }}. Technician hours: {{ evidence.actual.confirmed_hours_source.source_reference if evidence.actual.confirmed_hours_source else 'Not confirmed against Work Log' }}. These measures are reviewed evidence, not a causal conclusion.</p>
+    </details>
+    {% endif %}
+    {% endif %}
+</section>
+{% endmacro %}

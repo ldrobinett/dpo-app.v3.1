@@ -89,7 +89,7 @@ def read_tech_hours(raw):
     return detail
 
 
-def compare_tech_hours(store_id, detail):
+def compare_tech_hours(store_id, detail, *, period=None):
     from models import Team, TeamMember, WorkLog
 
     dates = {row["date"] for row in detail}
@@ -100,12 +100,13 @@ def compare_tech_hours(store_id, detail):
             techs[member.tech_number.strip()].append(member)
     app_rows = defaultdict(list)
     source_groups = defaultdict(list)
+    start, end = period or (date.fromisoformat(min(dates)), date.fromisoformat(max(dates)))
     logs = WorkLog.query.join(TeamMember).join(Team).filter(
-        Team.store_id == store_id, WorkLog.date.between(date.fromisoformat(min(dates)), date.fromisoformat(max(dates))),
+        Team.store_id == store_id, WorkLog.date.between(start, end),
     )
     for log in logs:
         booked = log.date.isoformat()
-        if booked not in dates:
+        if period is None and booked not in dates:
             continue
         key = (booked, log.team_member_id, (log.ro_number or "").strip(), (log.line_item or "").strip())
         app_rows[key].append(dict(sold=str(log.flat_rate_hours) if log.flat_rate_hours is not None else None,

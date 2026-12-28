@@ -1,46 +1,75 @@
 {% extends "base.html" %}
-
-{% block content %}
-<div class="d-flex justify-content-between align-items-center mb-4">
-    <h2>Financial Dashboard</h2>
-</div>
-
-<div class="card bg-light border-primary my-4">
-    <div class="card-header text-primary border-primary">
-        <strong>{{ current_month_name }} {{ current_year }} Service & Parts Forecast (Adjusted)</strong>
+{% from "_forecast_format.html" import money, number %}
+{% from "_forecast_picker.html" import dashboard_picker %}
+{% macro forecast_field(field, label, unit=None, prefix=false) -%}
+    <div class="forecast-field">
+        {{ field.label(text=label, class="form-label") }}
+        {% if unit %}<div class="input-group">{% if prefix %}<span class="input-group-text" aria-hidden="true">{{ unit }}</span>{% endif %}{% endif %}
+        {{ field(class="form-control" ~ (" is-invalid" if field.errors else ""), inputmode="decimal", **{"aria-invalid": "true" if field.errors else "false", "aria-label": label ~ (" (" ~ unit ~ ")" if unit else ""), "aria-describedby": field.id ~ "-error" if field.errors else None}) }}
+        {% if unit %}{% if not prefix %}<span class="input-group-text" aria-hidden="true">{{ unit }}</span>{% endif %}</div>{% endif %}
+        {% if field.errors %}<div class="small text-danger mt-1" id="{{ field.id }}-error">{{ field.errors|join(" ") }}</div>{% endif %}
     </div>
-    <div class="card-body">
-        <div class="row text-center">
-            <div class="col-md-4">
-                <h6 class="text-muted">Service Gross</h6>
-                <h3 class="mb-0">${{ "%.2f"|format(full_month_financial_forecast.labor_gross + full_month_financial_forecast.other_gross) }}</h3>
+{%- endmacro %}
+{% block content %}
+<div class="forecast-workspace">
+    <header class="workspace-page-header forecast-page-header">
+        <div>
+            <h1>{% if guided %}{{ current_month_name }} {{ current_year }} Operating Forecast{% else %}Financial Dashboard{% endif %}</h1>
+            <p class="workspace-page-date mb-0">{% if guided %}{{ store_name }}{% else %}{{ current_month_name }} {{ current_year }} Operating Forecast{% endif %}</p>
+        </div>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('finance.monthly_forecast', period=forecast_month) }}">Forecast History &amp; Tracker</a>
+    </header>
+
+    {% if not guided %}<div class="card history-picker-card">{{ dashboard_picker(forecast_choices) }}</div>{% endif %}
+
+    <section class="forecast-summary" aria-label="{{ current_month_name }} {{ current_year }} forecast summary">
+        <div class="forecast-summary-top">
+            <div class="forecast-total">
+                <div class="forecast-metric-label">Forecasted Total Gross</div>
+                <div class="forecast-total-value">{{ money(full_month_financial_forecast.total_gross) }}</div>
             </div>
-            <div class="col-md-4">
-                <h6 class="text-muted">Parts Gross</h6>
-                <h3 class="mb-0">${{ "%.2f"|format(full_month_financial_forecast.parts_gross) }}</h3>
-            </div>
-            <div class="col-md-4">
-                <h6 class="text-muted">Total Gross</h6>
-                <h3 class="mb-0">${{ "%.2f"|format(full_month_financial_forecast.total_gross) }}</h3>
+            <div class="forecast-summary-state" id="forecast-summary-state" aria-live="polite">
+                {% if financial_form.errors %}
+                    <span class="forecast-state"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> Review Inputs</span>
+                    <span>Showing the previous calculation, not the edited values.</span>
+                {% elif precision_review_required %}
+                    <span class="forecast-state">Review Input Precision</span>
+                    <span>Summary uses the original saved assumptions until you confirm the displayed values.</span>
+                {% elif forecast_matches_saved %}
+                    <span class="forecast-state forecast-state-saved"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Saved Forecast</span>
+                    <span>{% if saved_forecast.date_updated %}Saved {{ saved_forecast.date_updated.strftime('%b %d, %Y') }}{% else %}Matches the saved monthly forecast.{% endif %}</span>
+                {% else %}
+                    <span class="forecast-state">Forecast Preview</span>
+                    <span>{% if not assumptions_complete %}Complete financial assumptions to review the forecast.{% elif saved_forecast %}Save to refresh the monthly forecast.{% else %}Review assumptions before saving.{% endif %}</span>
+                {% endif %}
             </div>
         </div>
-    </div>
-</div>
-<ul class="nav nav-tabs" id="dashboardTabs" role="tablist">
-    <li class="nav-item" role="presentation">
-        <button class="nav-link active" id="kpi-tab" data-bs-toggle="tab" data-bs-target="#kpi-content" type="button" role="tab" aria-controls="kpi-content" aria-selected="true">Financial KPIs</button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link" id="inputs-tab" data-bs-toggle="tab" data-bs-target="#inputs-content" type="button" role="tab" aria-controls="inputs-content" aria-selected="false">Forecasting Inputs</button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link" id="mtd-tab" data-bs-toggle="tab" data-bs-target="#mtd-content" type="button" role="tab" aria-controls="mtd-content" aria-selected="false">MTD Performance</button>
-    </li>
-</ul>
-
-<div class="tab-content" id="dashboardTabContent">
-    
-    <div class="tab-pane fade show active" id="kpi-content" role="tabpanel" aria-labelledby="kpi-tab">
+        <div class="forecast-summary-grid">
+            <div class="forecast-metric">
+                <div class="forecast-metric-label">Service Gross</div>
+                <div class="forecast-metric-value">{{ money(full_month_financial_forecast.labor_gross + full_month_financial_forecast.other_gross) }}</div>
+            </div>
+            <div class="forecast-metric">
+                <div class="forecast-metric-label">Parts Gross</div>
+                <div class="forecast-metric-value">{{ money(full_month_financial_forecast.parts_gross) }}</div>
+            </div>
+            <div class="forecast-metric">
+                <div class="forecast-metric-label">Forecasted FRH</div>
+                <div class="forecast-metric-value">{{ number(full_month_expected_frh) }} <span class="forecast-unit">hrs</span></div>
+            </div>
+        </div>
+        <div class="forecast-summary-foot">Based on the selected month's technician DPOs, scheduled work shifts and financial assumptions, including monthly adjustments.{% if guided %} This is the operating forecast, not a verified True Potential determination.{% endif %}</div>
+    </section>
+    {% if not evidence_installed %}<div class="alert alert-warning">Forecast history storage must be upgraded before saving. Existing monthly records are unchanged.</div>
+    {% elif saved_forecast and not forecast_inputs_captured %}<div class="alert alert-info">This month's earlier saved result has no recorded calculation inputs. Review and save to capture the first documented forecast; the earlier result will remain in history.</div>{% endif %}
+    {% if not guided %}
+    <ul class="nav nav-tabs forecast-tabs" id="dashboardTabs" role="tablist">
+        <li class="nav-item" role="presentation"><button class="nav-link{% if not financial_form.errors %} active{% endif %}" id="kpi-tab" data-bs-toggle="tab" data-bs-target="#kpi-content" type="button" role="tab" aria-controls="kpi-content" aria-selected="{{ 'false' if financial_form.errors else 'true' }}">Financial KPIs</button></li>
+        <li class="nav-item" role="presentation"><button class="nav-link{% if financial_form.errors %} active{% endif %}" id="inputs-tab" data-bs-toggle="tab" data-bs-target="#inputs-content" type="button" role="tab" aria-controls="inputs-content" aria-selected="{{ 'true' if financial_form.errors else 'false' }}">Forecast Assumptions</button></li>
+        <li class="nav-item" role="presentation"><button class="nav-link" id="mtd-tab" data-bs-toggle="tab" data-bs-target="#mtd-content" type="button" role="tab" aria-controls="mtd-content" aria-selected="false">MTD Performance</button></li>
+    </ul>
+    <div class="tab-content" id="dashboardTabContent">
+    <div class="tab-pane fade{% if not financial_form.errors %} show active{% endif %}" id="kpi-content" role="tabpanel" aria-labelledby="kpi-tab">
         <div class="row g-4 mt-3">
             <div class="col-md-4">
                 <div class="card h-100">
@@ -48,10 +77,10 @@
                         This Week ({{ current_week_dates }})
                     </div>
                     <ul class="list-group list-group-flush">
-                        <li class="list-group-item d-flex justify-content-between"><strong>Total Gross:</strong> <span>${{ "%.2f"|format(weekly_financial_total.total_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Labor Gross:</strong> <span>${{ "%.2f"|format(weekly_financial_total.labor_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Parts Gross:</strong> <span>${{ "%.2f"|format(weekly_financial_total.parts_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Expected FRH:</strong> <span>{{ "%.2f"|format(weekly_financial_total.expected_frh) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Total Gross:</strong> <span>{{ money(weekly_financial_total.total_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Labor Gross:</strong> <span>{{ money(weekly_financial_total.labor_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Parts Gross:</strong> <span>{{ money(weekly_financial_total.parts_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Expected FRH:</strong> <span>{{ number(weekly_financial_total.expected_frh) }}</span></li>
                     </ul>
                 </div>
             </div>
@@ -61,137 +90,119 @@
                         Next Week ({{ next_week_dates }})
                     </div>
                     <ul class="list-group list-group-flush">
-                        <li class="list-group-item d-flex justify-content-between"><strong>Total Gross:</strong> <span>${{ "%.2f"|format(next_weekly_financial_total.total_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Labor Gross:</strong> <span>${{ "%.2f"|format(next_weekly_financial_total.labor_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Parts Gross:</strong> <span>${{ "%.2f"|format(next_weekly_financial_total.parts_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Expected FRH:</strong> <span>{{ "%.2f"|format(next_weekly_financial_total.expected_frh) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Total Gross:</strong> <span>{{ money(next_weekly_financial_total.total_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Labor Gross:</strong> <span>{{ money(next_weekly_financial_total.labor_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Parts Gross:</strong> <span>{{ money(next_weekly_financial_total.parts_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Expected FRH:</strong> <span>{{ number(next_weekly_financial_total.expected_frh) }}</span></li>
                     </ul>
                 </div>
             </div>
             <div class="col-md-4">
-                <div class="card h-100 bg-light border-primary">
-                    <div class="card-header text-primary border-primary">
-                        <strong>Full Month Forecast (Adjusted)</strong>
+                <div class="card h-100">
+                    <div class="card-header">
+                        <strong>Full Month Forecast</strong>
                     </div>
                     <ul class="list-group list-group-flush">
-                        <li class="list-group-item d-flex justify-content-between"><strong>Total Gross:</strong> <span>${{ "%.2f"|format(full_month_financial_forecast.total_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Service Gross:</strong> <span>${{ "%.2f"|format(full_month_financial_forecast.labor_gross + full_month_financial_forecast.other_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Parts Gross:</strong> <span>${{ "%.2f"|format(full_month_financial_forecast.parts_gross) }}</span></li>
-                        <li class="list-group-item d-flex justify-content-between"><strong>Expected FRH:</strong> <span>{{ "%.2f"|format(full_month_financial_forecast.expected_frh) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Total Gross:</strong> <span>{{ money(full_month_financial_forecast.total_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Service Gross:</strong> <span>{{ money(full_month_financial_forecast.labor_gross + full_month_financial_forecast.other_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Parts Gross:</strong> <span>{{ money(full_month_financial_forecast.parts_gross) }}</span></li>
+                        <li class="list-group-item d-flex justify-content-between"><strong>Expected FRH:</strong> <span>{{ number(full_month_financial_forecast.expected_frh) }}</span></li>
                     </ul>
                 </div>
             </div>
         </div>
     </div>
 
-    <div class="tab-pane fade" id="inputs-content" role="tabpanel" aria-labelledby="inputs-tab">
-        <div class="card mt-3">
-            <div class="card-header">
-                Update Financial Inputs & Adjustments
-            </div>
-            <div class="card-body">
-                <p class="card-text text-muted">
-                    Update your core rates and margins to calculate forecasts. Only update these at beginning of month for accurate forecasting.  
-                    Use positive or negative numbers for adjustments (e.g., -1500 for a cost, 500 for added revenue).
-                    <strong>Exception:</strong> Unapplied Time will always be treated as a cost.
-                </p>
-
-                <fieldset class="row g-3 mb-4">
-                    <legend class="fs-5 border-bottom pb-2">Total Forecasted FRH (Month)</legend>
-                    <div class="col-md-6">
-                        <label for="month_expected_frh" class="form-label">Total Forecasted FRH for {{ current_month_name }}</label>
-                        <div class="input-group">
-                            <input type="text" class="form-control" id="month_expected_frh" 
-                                    value="{{ "%.2f"|format(full_month_expected_frh) }} hrs" readonly disabled>
-                        </div>
-                        <div class="form-text">This is the sum of all DPOs for all scheduled days this month.</div>
-                    </div>
-                </fieldset>
-                {% if not shared_inputs %}
-                <div class="alert alert-warning">
-                    No shared store inputs have been saved yet. Existing personal inputs are preserved.
-                    Review the sources below, select one to preview, and explicitly save the reviewed values.
-                    Until then, this page is a preview and does not change the saved monthly forecast.
+    {% endif %}
+    <div {% if not guided %}class="tab-pane fade{% if financial_form.errors %} show active{% endif %}" role="tabpanel" aria-labelledby="inputs-tab"{% endif %} id="inputs-content">
+        <div class="card forecast-form-card">
+            <div class="forecast-form-header">
+                <div>
+                    <h2>Forecast Assumptions</h2>
+                    <p>Review rates, margins and monthly adjustments. Save to recalculate the forecast for {{ current_month_name }} {{ current_year }}.</p>
                 </div>
+                <div class="forecast-form-scope">Store-wide Inputs</div>
+            </div>
+            {% if not shared_inputs %}
+            <div class="forecast-form-notice">
+                <p class="mb-2"><strong>Confirm shared store assumptions.</strong> Review the available personal inputs before using them for the store. Existing personal inputs are preserved.</p>
                 {% for candidate, username in legacy_candidates %}
                 <details class="mb-2">
                     <summary>{{ username }}: saved personal inputs</summary>
-                    <dl>{% for field in input_fields %}<dt>{{ field|replace('_', ' ') }}</dt><dd>{{ candidate|attr(field) }}</dd>{% endfor %}</dl>
-                    <a href="{{ url_for('finance.dashboard', source=candidate.user_id) }}">Preview these values</a>
+                    <dl class="forecast-source-inputs">{% for field in input_fields %}
+                        {% set value = candidate|attr(field) %}
+                        <dt>{{ field|replace('_', ' ')|title }}</dt><dd>{% if value is none %}Not Entered{% elif field in ('labor_margin','parts_margin') %}{{ number(value) }}%{% elif field == 'parts_to_labor_ratio' %}{{ number(value) }}{% else %}{{ money(value) }}{% endif %}</dd>
+                    {% endfor %}</dl>
+                    <a href="{{ url_for('finance.dashboard', source=candidate.user_id, setup=request.args.get('setup'), month=forecast_month if guided else None) }}">Preview These Values</a>
                 </details>
                 {% endfor %}
-                {% endif %}
-                <form method="POST" action="{{ url_for('finance.dashboard') }}">
-                    {{ financial_form.hidden_tag() }}
-                    <input type="hidden" name="input_version" value="{{ input_version }}">
-                    {% for field, errors in financial_form.errors.items() %}
-                    <div class="alert alert-danger">{{ field }}: {{ errors|join(', ') }}</div>
-                    {% endfor %}
-                    {% if not shared_inputs %}
-                    <label class="mb-3"><input type="checkbox" name="confirm_shared_inputs" value="yes" required>
-                    I reviewed the existing inputs and want to use the values below for everyone in this store.</label>
-                    {% endif %}
-                    
-                    <fieldset class="row g-3 mb-4">
-                        <legend class="fs-5 border-bottom pb-2">Core Rates & Margins</legend>
-                        <div class="col-md-3">
-                            {{ financial_form.elr.label(class="form-label") }}
-                            {{ financial_form.elr(class="form-control") }}
-                        </div>
-                        <div class="col-md-3">
-                            {{ financial_form.parts_to_labor_ratio.label(class="form-label") }}
-                            {{ financial_form.parts_to_labor_ratio(class="form-control") }}
-                        </div>
-                        <div class="col-md-3">
-                            {{ financial_form.labor_margin.label(class="form-label") }}
-                            {{ financial_form.labor_margin(class="form-control") }}
-                        </div>
-                        <div class="col-md-3">
-                            {{ financial_form.parts_margin.label(class="form-label") }}
-                            {{ financial_form.parts_margin(class="form-control") }}
-                        </div>
-                    </fieldset>
-
-                    <fieldset class="row g-3">
-                        <legend class="fs-5 border-bottom pb-2">Monthly Adjustments (Forecast)</legend>
-                        <div class="col-md-4">
-                            {{ financial_form.unapplied_time_cost.label(class="form-label") }}
-                            {{ financial_form.unapplied_time_cost(class="form-control") }}
-                        </div>
-                        <div class="col-md-4">
-                            {{ financial_form.other_ro_gross.label(class="form-label") }}
-                            {{ financial_form.other_ro_gross(class="form-control") }}
-                        </div>
-                        <div class="col-md-4">
-                            {{ financial_form.wholesale_gross.label(class="form-label") }}
-                            {{ financial_form.wholesale_gross(class="form-control") }}
-                        </div>
-                        <div class="col-md-3">
-                            {{ financial_form.parts_retail_gross.label(class="form-label") }}
-                            {{ financial_form.parts_retail_gross(class="form-control") }}
-                        </div>
-                        <div class="col-md-3">
-                            {{ financial_form.parts_inventory_adjust.label(class="form-label") }}
-                            {{ financial_form.parts_inventory_adjust(class="form-control") }}
-                        </div>
-                        <div class="col-md-3">
-                            {{ financial_form.parts_allowance.label(class="form-label") }}
-                            {{ financial_form.parts_allowance(class="form-control") }}
-                        </div>
-                        <div class="col-md-3">
-                            {{ financial_form.purchase_discounts.label(class="form-label") }}
-                            {{ financial_form.purchase_discounts(class="form-control") }}
-                        </div>
-                    </fieldset>
-
-                    <div class="form-group mt-4">
-                        <button type="submit" class="btn btn-primary">Save Financial Inputs</button>
-                    </div>
-                </form>
             </div>
+            {% endif %}
+            {% if guided and not forecast_ready %}
+            <div class="alert alert-warning forecast-form-alert">Validate Step 3 DPOs and Step 4 Schedules before saving. <a href="{{ url_for('onboarding.store_setup', month=forecast_month) }}">Return to Store Setup</a></div>
+            {% endif %}
+            {% if precision_review_required %}
+            <div class="alert alert-info forecast-form-alert">Some existing assumptions use extra decimal places. The form displays the required precision; the forecast still uses the original amounts until you save.</div>
+            {% endif %}
+            {% if financial_form.errors %}
+            <div class="alert alert-danger forecast-form-alert" role="alert">The forecast was not saved. Correct the highlighted inputs and try again.
+                {% if financial_form.errors.get("csrf_token") %}<p class="mb-0">{{ financial_form.csrf_token.errors|join(', ') }}</p>{% endif %}
+            </div>
+            {% endif %}
+            <form method="POST" id="forecast-assumptions-form" action="{{ url_for('finance.dashboard', setup=request.args.get('setup'), month=forecast_month if guided else None) }}">
+                {{ financial_form.hidden_tag() }}
+                <input type="hidden" name="input_version" value="{{ input_version }}">
+                <fieldset class="forecast-form-section">
+                    <legend>Core Rates &amp; Margins</legend>
+                    <div class="forecast-field-grid forecast-core-grid">
+                        {{ forecast_field(financial_form.elr, "Effective Labor Rate", "$", true) }}
+                        {{ forecast_field(financial_form.parts_to_labor_ratio, "Parts-to-Labor Ratio") }}
+                        {{ forecast_field(financial_form.labor_margin, "Labor Gross Margin", "%") }}
+                        {{ forecast_field(financial_form.parts_margin, "Parts Gross Margin", "%") }}
+                    </div>
+                </fieldset>
+                <fieldset class="forecast-form-section">
+                    <legend>Service Gross Adjustments</legend>
+                    <p class="forecast-section-help">Enter whole-dollar additions and deductions using positive or negative amounts.</p>
+                    <div class="forecast-field-grid">
+                        {{ forecast_field(financial_form.other_ro_gross, "Other RO Gross", "$", true) }}
+                        <div>
+                            {{ forecast_field(financial_form.unapplied_time_cost, "Unapplied Time Cost", "$", true) }}
+                            <div class="form-text">Always deducted from service gross.</div>
+                        </div>
+                    </div>
+                </fieldset>
+                <fieldset class="forecast-form-section">
+                    <legend>Parts Gross Adjustments</legend>
+                    <p class="forecast-section-help">Enter whole-dollar additions and deductions using positive or negative amounts.</p>
+                    <div class="forecast-field-grid">
+                        {{ forecast_field(financial_form.wholesale_gross, "Wholesale Gross", "$", true) }}
+                        {{ forecast_field(financial_form.parts_retail_gross, "Parts Retail Gross", "$", true) }}
+                        {{ forecast_field(financial_form.parts_inventory_adjust, "Parts Inventory Adjustment", "$", true) }}
+                        {{ forecast_field(financial_form.parts_allowance, "Parts Allowance", "$", true) }}
+                        {{ forecast_field(financial_form.purchase_discounts, "Purchase Discounts", "$", true) }}
+                    </div>
+                </fieldset>
+                {% if not shared_inputs %}
+                <div class="forecast-confirm">
+                    <div class="form-check">
+                        <input type="checkbox" class="form-check-input" name="confirm_shared_inputs" id="confirm_shared_inputs" value="yes" required>
+                        <label for="confirm_shared_inputs" class="form-check-label">I reviewed the existing inputs and approve these shared store assumptions.</label>
+                    </div>
+                </div>
+                {% endif %}
+                <footer class="forecast-form-footer">
+                    <div class="forecast-save-note">Saving updates the store-wide assumptions and this month's saved forecast. Other saved monthly forecasts are retained.</div>
+                    {% if guided %}
+                    <button type="submit" name="continue" value="yes" class="btn btn-primary forecast-save-button" {% if not forecast_ready %}disabled{% endif %}>Validate &amp; Save Forecast</button>
+                    {% else %}
+                    <button type="submit" class="btn btn-primary forecast-save-button">Save Forecast</button>
+                    {% endif %}
+                </footer>
+            </form>
         </div>
     </div>
-
+    {% if not guided %}
     <div class="tab-pane fade" id="mtd-content" role="tabpanel" aria-labelledby="mtd-tab">
         <div class="card mt-3">
             <div class="card-header">
@@ -202,22 +213,22 @@
                 <div class="row text-center mb-4">
                     <div class="col-4">
                         <h6 class="text-muted">Total MTD Expected FRH</h6>
-                        <h3 class="mb-0">{{ "%.2f"|format(expected_frh_mtd) }}</h3>
+                        <h3 class="mb-0">{{ number(expected_frh_mtd) }}</h3>
                     </div>
                     <div class="col-4">
                         <h6 class="text-muted">Total MTD Actual FRH</h6>
-                        <h3 class="mb-0">{{ "%.2f"|format(total_mtd_actual_frh) }}</h3>
+                        <h3 class="mb-0">{{ number(total_mtd_actual_frh) }}</h3>
                     </div>
                     <div class="col-4">
                         <h6 class="text-muted">Shop Avg Hrs / RO</h6>
-                        <h3 class="mb-0">{{ "%.2f"|format(shop_avg_hrs_per_ro) }}</h3>
+                        <h3 class="mb-0">{{ number(shop_avg_hrs_per_ro) }}</h3>
                     </div>
                 </div>
                 
                 <hr>
                 
                 {% if mtd_member_data %}
-                    <table class="table table-striped mt-4">
+                    <div class="table-responsive"><table class="table table-striped mt-4">
                         <thead>
                             <tr>
                                 <th>Team Member</th>
@@ -234,18 +245,18 @@
                                 <tr>
                                     <td><strong>{{ team_members.get(member_id).name or 'Unknown Member' }}</strong></td>
                                     <td>{{ "%.1f"|format(data['dpo']) }} hrs</td>
-                                    <td>{{ "%.2f"|format(data['expected']) }}</td>
-                                    <td>{{ "%.2f"|format(data['actual']) }}</td>
+                                    <td>{{ number(data['expected']) }}</td>
+                                    <td>{{ number(data['actual']) }}</td>
                                     {% set variance = data['actual'] - data['expected'] %}
                                     <td class="{% if variance >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">
-                                        {{ "%+.2f"|format(variance) }}
+                                        {{ "{:+,.2f}".format(variance) }}
                                     </td>
-                                    <td>{{ "%.2f"|format(data['avg_hrs_per_ro']) }}</td>
+                                    <td>{{ number(data['avg_hrs_per_ro']) }}</td>
                                 </tr>
                                 {% endif %}
                             {% endfor %}
                         </tbody>
-                    </table>
+                    </table></div>
                 {% else %}
                     <p class="text-muted mt-3">No Month-to-Date data to display.</p>
                 {% endif %}
@@ -253,4 +264,10 @@
         </div>
     </div>
 
-</div> {% endblock %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/forecast-review.js') }}" defer></script>
+{% endblock %}

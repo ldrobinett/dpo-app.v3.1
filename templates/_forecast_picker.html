@@ -1,0 +1,15 @@
+{% macro dashboard_picker(choices, selected='live') %}
+<form class="forecast-period-picker" method="get" action="{{ url_for('finance.dashboard') }}">
+    <div>
+        <label for="saved-month" class="form-label">Forecast Period</label>
+        <select class="form-select form-select-sm" id="saved-month" name="saved_month">
+            <option value="live" {% if selected == 'live' %}selected{% endif %}>Current Month — Live Forecast</option>
+            {% if selected != 'live' and selected not in choices|map(attribute='key')|list %}
+            <option value="{{ selected }}" selected>{{ selected }} — Not Saved</option>
+            {% endif %}
+            {% for item in choices %}<option value="{{ item.key }}" {% if selected == item.key %}selected{% endif %}>{{ item.label }} — Saved Forecast</option>{% endfor %}
+        </select>
+    </div>
+    <button class="btn btn-primary btn-sm" type="submit">View Forecast</button>
+</form>
+{% endmacro %}

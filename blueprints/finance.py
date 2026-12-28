@@ -5,7 +5,7 @@ from models import (
     ScheduleEntry, WorkLog, TeamSchedule, Team,
     ProductionObjectiveMemo, FinancialForecast, FinancialInputs, StoreForecastInputs, TeamMember, User, ManagedStore
 )
-from forms import FinancialPerformanceForm
+from forms import FinancialPerformanceForm, forecast_precision_fits
 from services.forecast_inputs import (
     FIELDS, ForecastConflict, as_inputs, legacy_candidates, stage_inputs, values_from,
 )
@@ -18,11 +18,15 @@ from sqlalchemy.orm import joinedload
 import traceback # Import for logging
 from utils.permissions import has_capability, require_capability
 from services.production_pace import shop_production_today
+from services.forecast_history import (saved_forecasts, options as forecast_options, history_view, saved_detail, parse_quarter)
+from services.financial_period_evidence import evidence_ready, forecast_work_row, preserve_forecast, comparison_view, revisions, verified_payload, serialized
+from .final_operating_inputs import register_final_operating_inputs
 from .team_performance import build_progress, summarize_progress
 from pytz import timezone
 
 # Create the Blueprint
 finance_bp = Blueprint('finance', __name__)
+register_final_operating_inputs(finance_bp)
 
 # --- HELPER FUNCTIONS ---
 
@@ -110,6 +114,45 @@ def apply_financial_adjustments(forecast_data, user_inputs):
 @login_required
 @require_capability("finance.view")
 def dashboard():
+    guided = request.args.get("setup") == "1"
+    forecast_ready = True
+    if request.args.get("saved_month") is not None:
+        if guided:
+            abort(400, "Select a saved forecast outside guided setup.")
+        if request.method != "GET":
+            abort(405)
+        selection = request.args["saved_month"]
+        if selection == "live":
+            return redirect(url_for("finance.dashboard"))
+        from services.store_setup import operating_today, parse_month
+        if not selection:
+            abort(400, "Choose a saved forecast month.")
+        try:
+            period = parse_month(selection)
+        except ValueError as exc:
+            abort(400, str(exc))
+        detail, choices = saved_detail(current_user.store_id, period, operating_today())
+        attach_evidence(detail, operating_today())
+        return render_template("saved_forecast_detail.html", title=f"{detail['label']} Saved Forecast",
+                               detail=detail, forecast_choices=choices)
+    if guided:
+        from services.store_setup import operating_today, requested_setup_month, step_url, setup_steps
+        if not has_capability("onboarding.manage") or current_user.is_operator:
+            abort(403)
+        try:
+            selected_month = requested_setup_month()
+        except ValueError as exc:
+            abort(400, str(exc))
+        if selected_month < operating_today().replace(day=1):
+            abort(409, "Past forecasts are read-only in guided setup. Return to Store Setup.")
+        store = db.session.get(ManagedStore, current_user.store_id)
+        if not store or not store.is_active:
+            abort(403)
+        steps = {step["key"]: step for step in setup_steps(store, selected_month)}
+        forecast_ready = steps["dpo"]["status"] == "complete" and steps["schedule"]["status"] == "complete"
+        if request.method == "POST" and not forecast_ready:
+            flash("Validate DPO and schedules before saving the monthly forecast.", "warning")
+            return redirect(url_for("onboarding.store_setup", month=selected_month.strftime("%Y-%m")))
     default_forecast = {
     'labor_gross': Decimal('0.00'), 'parts_gross': Decimal('0.00'),
     'other_gross': Decimal('0.00'), 'total_gross': Decimal('0.00'),
@@ -146,6 +189,16 @@ def dashboard():
         user_inputs = selected
 
     financial_form = FinancialPerformanceForm(obj=user_inputs)
+    precision_review_required = False
+    if user_inputs:
+        for name in FIELDS[2:]:
+            source_value = getattr(user_inputs, name, None)
+            if source_value is not None:
+                # The preview retains the exact stored economics. Render these
+                # fields using the reviewed entry precision without changing storage.
+                amount = Decimal(str(source_value))
+                precision_review_required |= not forecast_precision_fits(amount, financial_form[name].places)
+                financial_form[name].data = amount
     if request.method == 'GET' and user_inputs:
         # Form field name differs from the database attribute.
         financial_form.elr.data = user_inputs.effective_labor_rate
@@ -162,6 +215,8 @@ def dashboard():
                 except InvalidOperation:
                     pass  # Standard form validation will explain nonnumeric input.
         if financial_form.validate_on_submit():
+            if not evidence_ready():
+                abort(409, "Install the financial evidence migration before saving. No forecast or shared inputs were changed.")
             expected_version = request.form.get('input_version', type=int)
             if expected_version is None or expected_version < 0:
                 return 'Missing input version. Reload the forecast before saving.', 409
@@ -183,14 +238,15 @@ def dashboard():
     # --- GET Request & Calculations ---
 
     # Timeframes
-    today = date.today()
-    start_of_month = today.replace(day=1)
-    _, days_in_month = calendar.monthrange(today.year, today.month)
-    end_of_month = today.replace(day=days_in_month)
-    current_month_name = today.strftime('%B')
-    current_year = today.year
+    today = operating_today() if guided else date.today()
+    start_of_month = selected_month if guided else today.replace(day=1)
+    _, days_in_month = calendar.monthrange(start_of_month.year, start_of_month.month)
+    end_of_month = start_of_month.replace(day=days_in_month)
+    current_month_name = start_of_month.strftime('%B')
+    current_year = start_of_month.year
 
-    start_of_week = today - timedelta(days=today.weekday())
+    week_anchor = max(today, start_of_month)
+    start_of_week = week_anchor - timedelta(days=week_anchor.weekday())
     end_of_week = start_of_week + timedelta(days=6)
     start_of_next_week = start_of_week + timedelta(days=7)
     end_of_next_week = start_of_next_week + timedelta(days=6)
@@ -204,6 +260,7 @@ def dashboard():
 
     financial_data = defaultdict(lambda: default_forecast.copy())
 
+    work_rows = []
     # This loop populates 'expected_frh' for all days
     for s in all_schedules_in_range:
 
@@ -222,6 +279,7 @@ def dashboard():
 
             expected_frh_day = safe_decimal(frh_value)
             financial_data[s.date]['expected_frh'] += expected_frh_day
+            work_rows.append(forecast_work_row(s, member, expected_frh_day))
 
     # Now, if inputs exist, calculate the financial values (Phase 1)
     if user_inputs:
@@ -275,18 +333,61 @@ def dashboard():
     else:
         full_month_financial_forecast = base_month_total
 
+    # The summary is a recalculation using the displayed source assumptions.
+    # Do not label a preview as saved if the existing monthly entry differs.
+    saved_forecast = FinancialForecast.query.filter_by(
+        month=start_of_month.month, year=start_of_month.year, store_id=store_id
+    ).first()
+    assumptions_complete = user_inputs is not None and all(
+        getattr(user_inputs, field, None) is not None
+        and math.isfinite(getattr(user_inputs, field))
+        for field in FIELDS[:4]
+    )
+    forecast_matches_saved = bool(
+        saved_forecast and shared_inputs and assumptions_complete and forecast_ready
+        and not financial_form.errors and not precision_review_required
+        and all(
+            getattr(saved_forecast, field) is not None
+            and math.isclose(float(getattr(saved_forecast, field)),
+                             float(full_month_financial_forecast[field]), rel_tol=0, abs_tol=.005)
+            for field in ("labor_gross", "parts_gross", "other_gross", "total_gross", "expected_frh")
+        )
+    )
+
+    evidence_installed = evidence_ready()
+    saved_revisions = revisions(store_id, start_of_month, "forecast")
+    latest_payload = verified_payload(saved_revisions[-1]) if saved_revisions else None
+    work_rows.sort(key=lambda row: (row["date"], row["technician_id"], row["schedule_id"]))
+    inputs_match = bool(latest_payload and user_inputs and latest_payload.get("inputs") ==
+                        {key: serialized(getattr(user_inputs, key, None)) for key in FIELDS}
+                        and latest_payload.get("work_rows") == work_rows)
+    # Matching totals alone cannot establish the original assumptions.
+    forecast_matches_saved = forecast_matches_saved and inputs_match
+
     # Save the forecast
     if saving:
         forecast_entry = FinancialForecast.query.filter_by(
-            month=today.month,
-            year=today.year,
+            month=start_of_month.month,
+            year=start_of_month.year,
             store_id=store_id
         ).first()
 
+        planning_context = {"guided_setup": guided}
+        if guided:
+            from services.setup_review import last_receipt
+            roster = last_receipt(store_id, start_of_month.strftime("%Y-%m"))
+            planning_context["roster_source"] = ({"sha256": roster["sha256"], "applied_at": roster["applied_at"]}
+                                                  if roster else None)
+            planning_context["review_steps"] = {key: {"status": steps[key]["status"],
+                                                     "fingerprint": steps[key]["fingerprint"]}
+                                               for key in ("people", "dpo", "schedule")}
+        preserve_forecast(store_id, start_of_month, forecast_entry, user_inputs,
+                          expected_version + 1, work_rows, financial_data, base_month_total,
+                          full_month_financial_forecast, current_user.id, planning_context)
         if not forecast_entry:
             forecast_entry = FinancialForecast(
-                month=today.month,
-                year=today.year,
+                month=start_of_month.month,
+                year=start_of_month.year,
                 store_id=store_id
             )
             db.session.add(forecast_entry)
@@ -299,8 +400,11 @@ def dashboard():
         forecast_entry.date_updated = date.today()
 
         db.session.commit()
-        flash('Shared store inputs and monthly forecast saved successfully!', 'success')
-        return redirect(url_for('finance.dashboard'))
+        flash(f'{current_month_name} {current_year} operating forecast saved.' if guided else
+              'Shared store inputs and monthly forecast saved successfully!', 'success')
+        if request.args.get("setup") == "1" and request.form.get("continue") == "yes":
+            return redirect(step_url("route", start_of_month.strftime("%Y-%m")))
+        return redirect(url_for('finance.dashboard', setup=request.args.get("setup"), month=request.args.get("month")))
 
     # --- MTD Member Data (Includes Avg Hrs/RO) ---
     all_members = TeamMember.query.join(Team).filter(Team.store_id == store_id).all()
@@ -379,7 +483,16 @@ def dashboard():
         mtd_member_data[member_id]['avg_hrs_per_ro'] = (mtd_member_data[member_id]['actual'] / ro_count) if ro_count > 0 else 0.0
 
     return render_template('dashboard.html',
-                           title='Dashboard',
+                           title=f'{current_month_name} {current_year} Operating Forecast' if guided else 'Financial Dashboard',
+                           guided=guided,
+                           forecast_choices=forecast_options(saved_forecasts(store_id)) if not guided else [],
+                           store_name=store.name if guided else None,
+                           saved_forecast=saved_forecast,
+                           evidence_installed=evidence_installed,
+                           forecast_inputs_captured=bool(latest_payload and latest_payload.get("inputs")),
+                           assumptions_complete=assumptions_complete,
+                           forecast_matches_saved=forecast_matches_saved,
+                           precision_review_required=precision_review_required,
                            weekly_member_data=weekly_member_data,
                            mtd_member_data=mtd_member_data,
                            financial_form=financial_form,
@@ -401,7 +514,26 @@ def dashboard():
                            team_members=members_dict,
                            # [NEW] Add month/year
                            current_month_name=current_month_name,
-                           current_year=current_year)
+                           current_year=current_year,
+                           forecast_ready=forecast_ready,
+                           forecast_month=start_of_month.strftime("%Y-%m"))
+
+
+def attach_evidence(detail, today):
+    revision = request.args.get("revision")
+    if revision is not None:
+        try:
+            revision = int(revision)
+            if revision < 1:
+                raise ValueError
+        except ValueError:
+            abort(400, "Choose a valid forecast revision.")
+    try:
+        detail["evidence"] = comparison_view(current_user.store_id, detail["period"], today, revision)
+    except ValueError as exc:
+        abort(400, str(exc))
+    detail["evidence"]["can_edit"] = (not current_user.is_operator and has_capability("onboarding.manage")
+                                        and has_capability("manage.view"))
 
 
 @finance_bp.route("/monthly_forecast")
@@ -413,13 +545,16 @@ def monthly_forecast():
         flash('Session expired or user not fully authenticated. Please log in.', 'warning')
         return redirect(url_for('auth.login'))
 
-    all_forecasts = FinancialForecast.query.filter_by(
-        store_id=current_user.store_id
-    ).order_by(FinancialForecast.year.desc(), FinancialForecast.month.desc()).all()
+    from services.store_setup import operating_today, parse_month
+    try:
+        period = parse_month(request.args["period"]) if request.args.get("period") else None
+        quarter = parse_quarter(request.args["quarter"]) if request.args.get("quarter") else None
+    except ValueError as exc:
+        abort(400, str(exc))
+    view = history_view(current_user.store_id, operating_today(), period=period, quarter=quarter)
+    attach_evidence(view["selected"], operating_today())
+    return render_template("monthly_forecast.html", title="Saved Monthly Forecasts", **view)
 
-    return render_template('monthly_forecast.html',
-                           title='Monthly Forecast',
-                           all_forecasts=all_forecasts)
 
 @finance_bp.route("/production_display")
 @login_required

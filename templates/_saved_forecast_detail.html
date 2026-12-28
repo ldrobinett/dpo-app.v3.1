@@ -1,0 +1,68 @@
+{% from "_forecast_format.html" import money, number %}
+{% from "_financial_period_comparison.html" import comparison %}
+{% macro variance(value) -%}
+    {%- if value is none -%}<span class="text-muted">—</span>
+    {%- else -%}<span class="{% if value > 0 %}history-positive{% elif value < 0 %}history-negative{% endif %}">{{ '+' if value > 0 else '' }}{{ money(value) }}</span>
+    {%- endif -%}
+{%- endmacro %}
+{% macro saved_detail(detail, show_dashboard_link=false) %}
+<section class="history-detail" id="saved-forecast-detail" aria-label="{{ detail.label }} saved forecast detail">
+    <div class="history-section-heading">
+        <div>
+            <h2>{{ detail.label }} Forecast Detail</h2>
+            <p>Latest saved monthly result{% if detail.forecast and detail.forecast.saved_on %} · Saved {{ detail.forecast.saved_on.strftime('%b %d, %Y') }}{% endif %}</p>
+        </div>
+        {% if show_dashboard_link and detail.forecast %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('finance.dashboard', saved_month=detail.key) }}">View in Financial Dashboard</a>{% endif %}
+    </div>
+    {% if detail.forecast %}
+    <div class="forecast-summary history-detail-summary" aria-label="Saved forecast totals">
+        <div class="forecast-summary-top">
+            <div class="forecast-total">
+                <div class="forecast-metric-label">Latest Saved Total Gross</div>
+                <div class="forecast-total-value">{{ money(detail.forecast.total_gross) }}</div>
+            </div>
+            <div class="forecast-summary-state"><span class="forecast-state forecast-state-saved"><i class="fa-solid fa-lock" aria-hidden="true"></i> Read-only Forecast</span></div>
+        </div>
+        <div class="forecast-summary-grid">
+            <div class="forecast-metric"><div class="forecast-metric-label">Service Gross</div><div class="forecast-metric-value">{{ money(detail.forecast.service_gross) }}</div></div>
+            <div class="forecast-metric"><div class="forecast-metric-label">Parts Gross</div><div class="forecast-metric-value">{{ money(detail.forecast.parts_gross) }}</div></div>
+            <div class="forecast-metric"><div class="forecast-metric-label">Forecasted FRH</div><div class="forecast-metric-value">{{ number(detail.forecast.frh) }} <span class="forecast-unit">hrs</span></div></div>
+        </div>
+    </div>
+    {% else %}<div class="card history-empty">No operating forecast was saved for {{ detail.label }}.</div>{% endif %}
+    <div class="history-detail-grid">
+        <div class="card history-panel">
+            <h3>Forecast Breakdown</h3>
+            {% if detail.forecast %}
+            <dl class="history-breakdown">
+                <dt>Saved Labor Gross</dt><dd>{{ money(detail.forecast.labor_gross) }}</dd>
+                <dt>Other Gross</dt><dd>{{ money(detail.forecast.other_gross) }}</dd>
+                <dt>Service Gross</dt><dd>{{ money(detail.forecast.service_gross) }}</dd>
+                <dt>Parts Gross</dt><dd>{{ money(detail.forecast.parts_gross) }}</dd>
+                <dt>Gross per Forecasted FRH</dt><dd>{{ money(detail.forecast.gross_per_frh) }}</dd>
+                {% if detail.forecast.work_days is not none %}<dt>Saved Work Days</dt><dd>{{ detail.forecast.work_days }}</dd>{% endif %}
+                <dt>Change vs. {{ detail.previous_month }}</dt><dd>{{ variance(detail.month_change) }}{% if detail.month_change_pct is not none %} <span class="history-muted">({{ '%+.1f'|format(detail.month_change_pct) }}%)</span>{% endif %}</dd>
+            </dl>
+            <p class="history-muted mb-0">{% if not detail.evidence or not detail.evidence.choices %}Original rate, margin and technician-level inputs were not retained in earlier saved forecast records. {% endif %}The amounts above are the latest stored results, not a recalculation.</p>
+            {% else %}<p class="history-muted mb-0">No saved forecast breakdown is available.</p>{% endif %}
+        </div>
+        <div class="card history-panel">
+            <h3>Month-End Performance</h3>
+            {% if detail.actual %}
+            <dl class="history-breakdown">
+                <dt>Confirmed Labor Gross</dt><dd>{{ money(detail.actual.labor_gross) }}</dd>
+                <dt>Confirmed Parts Gross</dt><dd>{{ money(detail.actual.parts_gross) }}</dd>
+                <dt>Confirmed Sublet Gross</dt><dd>{{ money(detail.actual.sublet_gross) }}</dd>
+                <dt>Confirmed Total Gross</dt><dd>{{ money(detail.actual.total_gross) }}</dd>
+                <dt>Actual vs. Forecast</dt><dd>{{ variance(detail.variance) }}</dd>
+            </dl>
+            <p class="history-muted mb-0">Confirmed month-end source{% if detail.actual.received_on %} · Received {{ detail.actual.received_on }}{% endif %}{% if detail.actual.reference %} · {{ detail.actual.reference }}{% endif %}.</p>
+            {% if detail.variance is none %}<p class="history-muted mb-0 mt-2">No saved forecast is available for a comparison.</p>{% endif %}
+            {% else %}
+            <p class="history-muted mb-0">No currently confirmed final month-end metrics are available. Actuals and variance will appear once the corresponding closeout is confirmed.</p>
+            {% endif %}
+        </div>
+    </div>
+    {% if detail.evidence %}{{ comparison(detail, show_dashboard_link) }}{% endif %}
+</section>
+{% endmacro %}
